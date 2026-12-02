@@ -21,4 +21,9 @@ const (
 	// EventUserDeleted is emitted after a user is soft-deleted.
 	// Params: userID uint
 	EventUserDeleted = "user.deleted"
+
+	// Radar scan events (also emitted via radar.EventScan* aliases).
+	EventRadarScanStarted  = "radar.scan.started"
+	EventRadarScanFinished = "radar.scan.finished"
+	EventRadarScanFailed   = "radar.scan.failed"
 )
