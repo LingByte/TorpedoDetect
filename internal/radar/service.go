@@ -19,24 +19,65 @@ import (
 
 const defaultBandStep = 100.0
 
+// ServiceOptions configures the scan worker pool.
+type ServiceOptions struct {
+	Workers   int // concurrent scan workers (default 1; single browser profile)
+	QueueSize int // buffered job queue (default 32)
+}
+
 // Service orchestrates watch scanning and market reports.
 type Service struct {
 	db        *gorm.DB
 	collector Collector
 	events    eventbus.Bus
+	pool      *WorkerPool
 
 	mu       sync.Mutex
-	inflight map[uint]struct{} // watchID currently scanning
+	inflight map[uint]struct{} // watchID queued or running
 }
 
 // NewService creates a radar service. collector must be non-nil (Goofish).
-func NewService(db *gorm.DB, collector Collector, events eventbus.Bus) *Service {
-	return &Service{
+// Call Start() after construction so the worker pool accepts jobs.
+func NewService(db *gorm.DB, collector Collector, events eventbus.Bus, opts ...ServiceOptions) *Service {
+	opt := ServiceOptions{}
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	s := &Service{
 		db:        db,
 		collector: collector,
 		events:    events,
 		inflight:  make(map[uint]struct{}),
 	}
+	s.pool = newWorkerPool(PoolOptions{
+		Workers:   opt.Workers,
+		QueueSize: opt.QueueSize,
+	}, s.executeJob)
+	return s
+}
+
+// Start launches the scan worker pool.
+func (s *Service) Start() {
+	if s == nil || s.pool == nil {
+		return
+	}
+	s.pool.Start()
+}
+
+// Stop drains the scan queue and waits for workers (bounded by ctx).
+func (s *Service) Stop(ctx context.Context) error {
+	if s == nil || s.pool == nil {
+		return nil
+	}
+	return s.pool.Stop(ctx)
+}
+
+// PoolStats returns worker/queue diagnostics for logging or health.
+func (s *Service) PoolStats() (workers, queued, capacity int) {
+	if s == nil || s.pool == nil {
+		return 0, 0, 0
+	}
+	return s.pool.Workers(), s.pool.Len(), s.pool.Cap()
 }
 
 func (s *Service) publish(ctx context.Context, name string, payload map[string]any) {
@@ -54,10 +95,13 @@ func (s *Service) CollectorName() string {
 	return s.collector.Name()
 }
 
-// StartWatchScan enqueues an async scan job and returns the running ScanRun immediately.
+// StartWatchScan enqueues a scan job onto the worker pool and returns pending ScanRun.
 func (s *Service) StartWatchScan(ctx context.Context, watchID uint) (*models.ScanRun, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("database not configured")
+	}
+	if s.pool == nil {
+		return nil, fmt.Errorf("scan worker pool not configured")
 	}
 	watch, err := models.Watch{}.FindByID(s.db.WithContext(ctx), watchID)
 	if err != nil {
@@ -84,15 +128,31 @@ func (s *Service) StartWatchScan(ctx context.Context, watchID uint) (*models.Sca
 		return nil, err
 	}
 
-	runID := run.ID
-	go func() {
-		defer s.clearInflight(watchID)
-		jobCtx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
-		defer cancel()
-		s.runWatchJob(jobCtx, runID)
-	}()
+	if err := s.pool.Submit(scanJob{runID: run.ID, watchID: watch.ID}); err != nil {
+		finished := time.Now()
+		run.Status = models.ScanStatusFailed
+		run.ErrorMessage = err.Error()
+		run.FinishedAt = &finished
+		_ = s.db.WithContext(ctx).Save(run).Error
+		s.clearInflight(watchID)
+		return nil, err
+	}
 
+	if logger.Lg != nil {
+		logger.Lg.Info("radar scan enqueued",
+			zap.Uint("runId", run.ID),
+			zap.Uint("watchId", watch.ID),
+			zap.Int("queueLen", s.pool.Len()),
+			zap.Int("queueCap", s.pool.Cap()),
+		)
+	}
 	return run, nil
+}
+
+// executeJob is the pool handler: clear inflight after the watch job finishes.
+func (s *Service) executeJob(ctx context.Context, job scanJob) {
+	defer s.clearInflight(job.watchID)
+	s.runWatchJob(ctx, job.runID)
 }
 
 func (s *Service) clearInflight(watchID uint) {

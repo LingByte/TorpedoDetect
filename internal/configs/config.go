@@ -43,6 +43,8 @@ type RadarConfig struct {
 	Headless       bool   `yaml:"headless"`       // headless browser for scans
 	CallInterval   string `yaml:"callInterval"`   // min gap between search mtop calls
 	DetailInterval string `yaml:"detailInterval"` // min gap between detail enrich calls (longer = safer)
+	ScanWorkers    int    `yaml:"scanWorkers"`    // concurrent scan workers (1 = serial; matches single browser)
+	ScanQueueSize  int    `yaml:"scanQueueSize"`  // buffered scan job queue capacity
 }
 
 // AIConfig is OpenAI-compatible chat settings for OpportunityBrief.
@@ -260,6 +262,8 @@ func Default() *Config {
 			Headless:       true,
 			CallInterval:   "800ms",
 			DetailInterval: "2.5s",
+			ScanWorkers:    1,
+			ScanQueueSize:  32,
 		},
 		AI: AIConfig{
 			Enabled: false,

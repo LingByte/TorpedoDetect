@@ -17,7 +17,8 @@ flowchart TB
   end
 
   subgraph Core["internal/radar"]
-    Svc[Service 异步扫描任务]
+    Svc[Service]
+    Pool[WorkerPool 有界协程池]
     Collect[goofish Collector]
     Heat[Heat / PriceBand / Opportunity]
     AI[OpportunityBrief AI client]
@@ -39,7 +40,8 @@ flowchart TB
   SPA --> API
   SPA --> SPAMount
   API --> Svc
-  Svc --> Collect
+  Svc --> Pool
+  Pool --> Collect
   Collect --> Session
   Session --> Search
   Session --> Detail
@@ -53,28 +55,32 @@ flowchart TB
   AI --> L
 ```
 
-## 扫描任务（异步两阶段）
+## 扫描任务（有界协程池 + 两阶段）
+
+单浏览器 Profile 下 chromedp Session 串行持锁，因此默认 `scanWorkers=1`；请求不再 `go func()`，而是入队，队列满则拒绝（背压）。
 
 ```mermaid
 sequenceDiagram
   participant UI as Console
   participant API as POST /watches/:id/scan
-  participant Job as Scan Job goroutine
+  participant Q as WorkerPool queue
+  participant W as Worker
   participant Search as mtop search
   participant DB as Listings DB
   participant Detail as mtop detail
 
   UI->>API: 提交扫描
+  API->>Q: Submit(job)
   API-->>UI: ScanRun pending（立即返回）
-  API->>Job: StartWatchScan
-  Job->>Search: Phase1 拉列表
-  Search-->>Job: cards
-  Job->>DB: Upsert 列表字段
-  Job-->>UI: status=enriching（轮询 GET /scans/:id）
-  Job->>Detail: Phase2 慢间隔补详情
-  Detail-->>Job: want/desc/images
-  Job->>DB: Upsert 详情 + Heat
-  Job-->>UI: status=success
+  Q->>W: 取出 job
+  W->>Search: Phase1 拉列表
+  Search-->>W: cards
+  W->>DB: Upsert 列表字段
+  W-->>UI: status=enriching（轮询 GET /scans/:id）
+  W->>Detail: Phase2 慢间隔补详情
+  Detail-->>W: want/desc/images
+  W->>DB: Upsert 详情 + Heat
+  W-->>UI: status=success
 ```
 
 ## 模块边界
@@ -83,7 +89,7 @@ sequenceDiagram
 |------|------|
 | `cmd/server` | 启动、组件生命周期、嵌入 SPA |
 | `internal/handlers` | HTTP / OpenAPI；`handlers/webui` 托管静态页 |
-| `internal/radar` | 扫描编排、行情、AI 简报 |
+| `internal/radar` | 扫描编排（WorkerPool）、行情、AI 简报 |
 | `internal/radar/goofish` | 浏览器会话、搜索与详情 mtop |
 | `internal/models` | Watch / Listing / ScanRun / Snapshot |
 | `web/` | React 控制台源码；构建产物 `web/dist` 被 embed |

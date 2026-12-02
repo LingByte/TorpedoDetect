@@ -118,6 +118,8 @@ radar:
   headless: true                  # scans run headless; login opens a visible window
   callInterval: 800ms             # min gap between search mtop calls
   detailInterval: 2.5s            # min gap between detail enrich (want/desc); keep slow to avoid风控
+  scanWorkers: 1                  # worker pool size (1 = serial; one chromedp session)
+  scanQueueSize: 32               # pending scan job buffer; full → reject with 队列已满
 
 # OpenAI-compatible chat for OpportunityBrief (seller-side)
 # Env overrides: APP_AI_ENABLED / APP_AI_BASE_URL / APP_AI_API_KEY / APP_AI_MODEL

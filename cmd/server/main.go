@@ -176,7 +176,10 @@ func main() {
 	)
 
 	app := bootstrap.New(info.Name, appOpts...)
-	radarSvc := radar.NewService(db, collector, app.Events())
+	radarSvc := radar.NewService(db, collector, app.Events(), radar.ServiceOptions{
+		Workers:   cfg.Radar.ScanWorkers,
+		QueueSize: cfg.Radar.ScanQueueSize,
+	})
 	app.AddInitHook(constants.HookRegisterListeners, func(ctx context.Context) error {
 		listeners.Register(app.Events())
 		return nil
@@ -194,7 +197,9 @@ func main() {
 	})
 	// Register cache as a lifecycle component (graceful shutdown)
 	app.Register("cache", &cacheComponent{})
-	// Periodic due-watch scanner
+	// Bounded scan worker pool (replaces unbounded go func per scan)
+	app.Register("radar-scan-pool", &radarScanPoolComponent{radar: radarSvc})
+	// Periodic due-watch scanner (enqueues into the pool)
 	app.Register("radar-scheduler", &radarSchedulerComponent{radar: radarSvc, every: 30 * time.Second})
 	if gfSession != nil {
 		app.Register("goofish-session", &goofishSessionComponent{session: gfSession})
@@ -232,6 +237,33 @@ func (c *goofishSessionComponent) Stop(ctx context.Context) error {
 	return c.session.Close()
 }
 func (c *goofishSessionComponent) IsRunning() bool { return c.session != nil }
+
+type radarScanPoolComponent struct {
+	radar   *radar.Service
+	running bool
+}
+
+func (c *radarScanPoolComponent) Start(ctx context.Context) error {
+	if c.radar == nil {
+		return nil
+	}
+	c.radar.Start()
+	c.running = true
+	w, q, cap := c.radar.PoolStats()
+	logger.Lg.Info("radar scan pool ready", zap.Int("workers", w), zap.Int("queued", q), zap.Int("capacity", cap))
+	return nil
+}
+
+func (c *radarScanPoolComponent) Stop(ctx context.Context) error {
+	if c.radar == nil {
+		return nil
+	}
+	err := c.radar.Stop(ctx)
+	c.running = false
+	return err
+}
+
+func (c *radarScanPoolComponent) IsRunning() bool { return c.running }
 
 type radarSchedulerComponent struct {
 	radar  *radar.Service

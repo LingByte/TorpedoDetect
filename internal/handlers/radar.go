@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/LingByte/TorpedoDetect/internal/models"
+	"github.com/LingByte/TorpedoDetect/internal/radar"
 	"github.com/LingByte/TorpedoDetect/internal/types"
 	"github.com/LingByte/TorpedoDetect/pkg/common/response"
 	respgin "github.com/LingByte/TorpedoDetect/pkg/common/response/gin"
@@ -207,6 +208,10 @@ func (h *Handlers) ScanWatch(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			respgin.FailWithCode(c, response.CodeNotFound, "关注不存在（ID 可能已失效，请刷新关注列表后重试）", nil)
+			return
+		}
+		if errors.Is(err, radar.ErrQueueFull) {
+			respgin.FailWithCode(c, response.CodeRateLimited, err.Error(), nil)
 			return
 		}
 		respgin.FailWithCode(c, response.CodeInternal, err.Error(), nil)
