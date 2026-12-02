@@ -107,38 +107,66 @@ func main() {
 			logger.Lg.Error("failed to init database", zap.Error(err))
 			os.Exit(1)
 		}
-		// dev/test: AutoMigrate; prod: manual SQL migrations
+		migrateModels := []any{
+			&models.Watch{},
+			&models.Listing{},
+			&models.ListingSnapshot{},
+			&models.ScanRun{},
+			&models.RadarSession{},
+			&models.Merchant{},
+			&models.MerchantEvent{},
+		}
+		// Need tables before session pool boots.
+		if err := db.AutoMigrate(migrateModels...); err != nil {
+			logger.Lg.Error("auto-migrate failed", zap.Error(err))
+			os.Exit(1)
+		}
+		if n, err := models.BackfillMerchantsFromListings(db); err != nil {
+			logger.Lg.Warn("merchant backfill failed", zap.Error(err))
+		} else if n > 0 {
+			logger.Lg.Info("merchant backfill from listings", zap.Int("touched", n))
+		}
 		if cfg.App.Environment == "dev" || cfg.App.Environment == "test" {
-			appOpts = append(appOpts, bootstrap.WithAutoMigrate(db,
-				&models.Watch{},
-				&models.Listing{},
-				&models.ListingSnapshot{},
-				&models.ScanRun{},
-			))
+			appOpts = append(appOpts, bootstrap.WithAutoMigrate(db, migrateModels...))
 		}
 	}
 
 	callInterval, _ := time.ParseDuration(cfg.Radar.CallInterval)
 	detailInterval, _ := time.ParseDuration(cfg.Radar.DetailInterval)
-	collector, gfSession, err := radar.BuildCollector(radar.CollectorOptions{
-		ProfileDir:     cfg.Radar.ProfileDir,
-		Headless:       cfg.Radar.Headless,
-		CallInterval:   callInterval,
-		DetailInterval: detailInterval,
-	})
-	if err != nil {
-		logger.Lg.Error("failed to init goofish collector", zap.Error(err))
-		os.Exit(1)
+	var sessionPool *goofish.Pool
+	if db != nil {
+		sessionPool, err = radar.BuildSessionPool(db, radar.SessionPoolOptions{
+			ProfileDir:     cfg.Radar.ProfileDir,
+			Headless:       cfg.Radar.Headless,
+			CallInterval:   callInterval,
+			DetailInterval: detailInterval,
+		})
+		if err != nil {
+			logger.Lg.Error("failed to init goofish session pool", zap.Error(err))
+			os.Exit(1)
+		}
 	}
-	// Initialize object storage (pkg/storage, default local backend)
-	if err = pkgstorage.Init(
-		cfg.Storage.Driver, cfg.Storage.Root, cfg.Storage.Region,
-		cfg.Storage.Endpoint, cfg.Storage.AccessKey, cfg.Storage.SecretKey,
-		cfg.Storage.PublicURLBase, cfg.Storage.MaxFileSize,
-	); err != nil {
+	// Initialize object storage (local or Qiniu Kodo)
+	if err = pkgstorage.InitOptions(pkgstorage.Options{
+		Driver:        cfg.Storage.Driver,
+		Root:          cfg.Storage.Root,
+		Region:        cfg.Storage.Region,
+		Endpoint:      cfg.Storage.Endpoint,
+		AccessKey:     cfg.Storage.AccessKey,
+		SecretKey:     cfg.Storage.SecretKey,
+		PublicURLBase: cfg.Storage.PublicURLBase,
+		MaxFileSize:   cfg.Storage.MaxFileSize,
+		Private:       cfg.Storage.Private,
+	}); err != nil {
 		logger.Lg.Error("failed to init storage", zap.Error(err))
 		os.Exit(1)
 	}
+	logger.Lg.Info("object storage ready",
+		zap.String("driver", cfg.Storage.Driver),
+		zap.String("root", cfg.Storage.Root),
+		zap.Bool("private", cfg.Storage.Private),
+		zap.Bool("mirrorImages", cfg.Storage.MirrorImages),
+	)
 
 	// Initialize cache (pkg/cache, default memory backend)
 	if err = pkgcache.Init(cfg.Cache.Driver, cfg.Cache.DefaultTTL, cfg.Cache.CleanupInterval); err != nil {
@@ -159,8 +187,9 @@ func main() {
 			DefaultTimeout: 30 * time.Second,
 			EndpointTimeouts: map[string]time.Duration{
 				"/api/v1/radar/watches/":          5 * time.Minute,  // scan + detail enrich under /watches/:id/scan
-				"/api/v1/radar/session/login":     45 * time.Second, // passport QR generate
-				"/api/v1/radar/session":           20 * time.Second,
+				"/api/v1/radar/sessions":          45 * time.Second, // login QR / session ops
+				"/api/v1/radar/session":           20 * time.Second, // legacy alias
+				"/api/v1/radar/debug/detail":      2 * time.Minute,  // live detail probe
 				"/api/v1/radar/opportunity/brief": 90 * time.Second, // AI opportunity brief
 			},
 			FallbackResponse: map[string]interface{}{"error": "service_unavailable", "message": "service temporarily unavailable"},
@@ -176,9 +205,11 @@ func main() {
 	)
 
 	app := bootstrap.New(info.Name, appOpts...)
-	radarSvc := radar.NewService(db, collector, app.Events(), radar.ServiceOptions{
-		Workers:   cfg.Radar.ScanWorkers,
-		QueueSize: cfg.Radar.ScanQueueSize,
+	radarSvc := radar.NewService(db, sessionPool, app.Events(), radar.ServiceOptions{
+		Workers:      cfg.Radar.ScanWorkers,
+		QueueSize:    cfg.Radar.ScanQueueSize,
+		MaxEnrich:    cfg.Radar.MaxEnrich,
+		MirrorImages: cfg.Storage.MirrorImages,
 	})
 	app.AddInitHook(constants.HookRegisterListeners, func(ctx context.Context) error {
 		listeners.Register(app.Events())
@@ -191,7 +222,7 @@ func main() {
 		cfg:         cfg,
 		db:          db,
 		radar:       radarSvc,
-		goofish:     gfSession,
+		sessions:    sessionPool,
 		events:      app.Events(),
 		i18nManager: i18nManager,
 	})
@@ -201,8 +232,8 @@ func main() {
 	app.Register("radar-scan-pool", &radarScanPoolComponent{radar: radarSvc})
 	// Periodic due-watch scanner (enqueues into the pool)
 	app.Register("radar-scheduler", &radarSchedulerComponent{radar: radarSvc, every: 30 * time.Second})
-	if gfSession != nil {
-		app.Register("goofish-session", &goofishSessionComponent{session: gfSession})
+	if sessionPool != nil {
+		app.Register("goofish-session-pool", &goofishPoolComponent{pool: sessionPool})
 	}
 
 	// Start (blocks until a shutdown signal is received)
@@ -219,24 +250,24 @@ type httpServerComponent struct {
 	cfg         *configs.Config
 	db          *gorm.DB
 	radar       *radar.Service
-	goofish     *goofish.Session
+	sessions    *goofish.Pool
 	events      eventbus.Bus
 	server      *http.Server
 	i18nManager *i18n.Manager
 }
 
-type goofishSessionComponent struct {
-	session *goofish.Session
+type goofishPoolComponent struct {
+	pool *goofish.Pool
 }
 
-func (c *goofishSessionComponent) Start(ctx context.Context) error { return nil }
-func (c *goofishSessionComponent) Stop(ctx context.Context) error {
-	if c.session == nil {
+func (c *goofishPoolComponent) Start(ctx context.Context) error { return nil }
+func (c *goofishPoolComponent) Stop(ctx context.Context) error {
+	if c.pool == nil {
 		return nil
 	}
-	return c.session.Close()
+	return c.pool.Close()
 }
-func (c *goofishSessionComponent) IsRunning() bool { return c.session != nil }
+func (c *goofishPoolComponent) IsRunning() bool { return c.pool != nil }
 
 type radarScanPoolComponent struct {
 	radar   *radar.Service
@@ -311,7 +342,7 @@ func (c *httpServerComponent) Start(ctx context.Context) error {
 	})
 
 	// Create handlers and register routes (humax.Group: Gin + OpenAPI docs)
-	h := handlers.New(c.cfg, *c.info, c.db, c.radar, c.goofish, c.events)
+	h := handlers.New(c.cfg, *c.info, c.db, c.radar, c.sessions, c.events)
 	h.Register(r, api)
 
 	// Embedded SPA (built from web/ via vite). Must register after API routes.

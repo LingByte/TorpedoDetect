@@ -8,7 +8,14 @@ import (
 	"time"
 
 	"github.com/LingByte/TorpedoDetect/internal/models"
+	"github.com/LingByte/TorpedoDetect/internal/radar/goofish"
+	pkgstorage "github.com/LingByte/TorpedoDetect/pkg/storage"
 )
+
+// FriendlyScanError rewrites stored scan errors for API / UI.
+func FriendlyScanError(raw string) string {
+	return goofish.FriendlyScanMessage(raw)
+}
 
 // CreateWatchRequest creates a keyword watch.
 type CreateWatchRequest struct {
@@ -114,6 +121,9 @@ func ToListingResponse(l *models.Listing) ListingResponse {
 	if l.ImageURLs != "" {
 		_ = json.Unmarshal([]byte(l.ImageURLs), &gallery)
 	}
+	for i := range gallery {
+		gallery[i] = pkgstorage.AccessURL(gallery[i])
+	}
 	return ListingResponse{
 		ID:              fmt.Sprintf("%d", l.ID),
 		ItemID:          l.ItemID,
@@ -127,7 +137,7 @@ func ToListingResponse(l *models.Listing) ListingResponse {
 		Heat:            l.Heat,
 		Location:        l.Location,
 		SellerNick:      l.SellerNick,
-		ImageURL:        l.ImageURL,
+		ImageURL:        pkgstorage.AccessURL(l.ImageURL),
 		ImageURLs:       gallery,
 		ItemURL:         l.ItemURL,
 		Category:        l.Category,
@@ -171,7 +181,7 @@ func ToScanRunResponse(r *models.ScanRun) ScanRunResponse {
 		Fetched:      r.Fetched,
 		CreatedCount: r.CreatedCount,
 		UpdatedCount: r.UpdatedCount,
-		ErrorMessage: r.ErrorMessage,
+		ErrorMessage: FriendlyScanError(r.ErrorMessage),
 		StartedAt:    r.StartedAt,
 		FinishedAt:   r.FinishedAt,
 		CreatedAt:    r.CreatedAt,
@@ -189,4 +199,52 @@ type OpportunityBriefRequest struct {
 	Keyword string `json:"keyword" binding:"required"`
 	Limit   int    `json:"limit"`
 	TopN    int    `json:"topN"`
+}
+
+// MerchantResponse is a seller DTO.
+type MerchantResponse struct {
+	ID            string     `json:"id"`
+	SellerID      string     `json:"sellerId"`
+	Nick          string     `json:"nick"`
+	Location      string     `json:"location,omitempty"`
+	ListingCount  int        `json:"listingCount"`
+	FirstSeenAt   time.Time  `json:"firstSeenAt"`
+	LastSeenAt    time.Time  `json:"lastSeenAt"`
+	LastNewItemAt *time.Time `json:"lastNewItemAt,omitempty"`
+	LastNewItemID string     `json:"lastNewItemId,omitempty"`
+}
+
+// ToMerchantResponse maps a model.
+func ToMerchantResponse(m *models.Merchant) MerchantResponse {
+	return MerchantResponse{
+		ID:            fmt.Sprintf("%d", m.ID),
+		SellerID:      m.SellerID,
+		Nick:          m.Nick,
+		Location:      m.Location,
+		ListingCount:  m.ListingCount,
+		FirstSeenAt:   m.FirstSeenAt,
+		LastSeenAt:    m.LastSeenAt,
+		LastNewItemAt: m.LastNewItemAt,
+		LastNewItemID: m.LastNewItemID,
+	}
+}
+
+// MerchantEventResponse is a seller activity event.
+type MerchantEventResponse struct {
+	ID         string    `json:"id"`
+	SellerID   string    `json:"sellerId"`
+	ItemID     string    `json:"itemId"`
+	Event      string    `json:"event"`
+	OccurredAt time.Time `json:"occurredAt"`
+}
+
+// ToMerchantEventResponse maps a model.
+func ToMerchantEventResponse(e *models.MerchantEvent) MerchantEventResponse {
+	return MerchantEventResponse{
+		ID:         fmt.Sprintf("%d", e.ID),
+		SellerID:   e.SellerID,
+		ItemID:     e.ItemID,
+		Event:      e.Event,
+		OccurredAt: e.OccurredAt,
+	}
 }

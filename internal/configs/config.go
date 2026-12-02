@@ -39,12 +39,14 @@ type Config struct {
 
 // RadarConfig configures Xianyu/Goofish radar collection.
 type RadarConfig struct {
-	ProfileDir     string `yaml:"profileDir"`     // browser profile for goofish
+	ProfileDir     string `yaml:"profileDir"`     // default/legacy browser profile (migrated into session pool)
 	Headless       bool   `yaml:"headless"`       // headless browser for scans
 	CallInterval   string `yaml:"callInterval"`   // min gap between search mtop calls
 	DetailInterval string `yaml:"detailInterval"` // min gap between detail enrich calls (longer = safer)
-	ScanWorkers    int    `yaml:"scanWorkers"`    // concurrent scan workers (1 = serial; matches single browser)
-	ScanQueueSize  int    `yaml:"scanQueueSize"`  // buffered scan job queue capacity
+	ScanWorkers    int    `yaml:"scanWorkers"`    // concurrent scan workers (capped by available sessions)
+	ScanQueueSize  int    `yaml:"scanQueueSize"`  // hard queue capacity
+	MaxEnrich      int    `yaml:"maxEnrich"`      // max listings to detail-enrich per scan
+	DebugDetail    bool   `yaml:"debugDetail"`    // enable GET /debug/detail (default true in dev)
 }
 
 // AIConfig is OpenAI-compatible chat settings for OpportunityBrief.
@@ -61,6 +63,7 @@ type ServerConfig struct {
 	ReadTimeout  time.Duration `yaml:"readTimeout"`
 	WriteTimeout time.Duration `yaml:"writeTimeout"`
 	IdleTimeout  time.Duration `yaml:"idleTimeout"`
+	APIToken     string        `yaml:"apiToken"` // empty = auth off; Bearer token for radar write/debug
 }
 
 type DatabaseConfig struct {
@@ -132,17 +135,18 @@ type AppConfig struct {
 
 // StorageConfig holds object storage configuration (ling-base/stores).
 // Default backend is local (local filesystem, zero cloud SDK dependency).
-// To switch to cloud storage, set driver to s3/oss/cos/minio/kodo/tos/obs/ks3
-// and fill in the corresponding credentials.
+// Qiniu: driver=kodo|qiniu, root=bucket; prefer env QINIU_* / STORAGE_KIND (do not commit secrets).
 type StorageConfig struct {
-	Driver        string `yaml:"driver"`        // local | s3 | oss | cos | minio | kodo | tos | obs | ks3
+	Driver        string `yaml:"driver"`        // local | kodo | qiniu | s3 | oss | cos | minio | …
 	Root          string `yaml:"root"`          // local: root directory; cloud: bucket name
-	Region        string `yaml:"region"`        // cloud storage region
+	Region        string `yaml:"region"`        // cloud storage region (qiniu: huanan/huabei/…)
 	Endpoint      string `yaml:"endpoint"`      // custom endpoint (MinIO / S3-compatible)
 	AccessKey     string `yaml:"accessKey"`     // cloud storage AccessKey
 	SecretKey     string `yaml:"secretKey"`     // cloud storage SecretKey
-	PublicURLBase string `yaml:"publicUrlBase"` // public access base URL (empty = use PublicURL() default)
+	PublicURLBase string `yaml:"publicUrlBase"` // CDN domain, e.g. https://soul.lingecho.com
 	MaxFileSize   int64  `yaml:"maxFileSize"`   // max file size in bytes (0 = unlimited)
+	Private       bool   `yaml:"private"`       // private bucket → signed download URLs
+	MirrorImages  bool   `yaml:"mirrorImages"`  // re-host listing images into object storage
 }
 
 // CacheConfig holds cache configuration (ling-base/common/cache).
@@ -236,9 +240,11 @@ func Default() *Config {
 			TranslationsPath: "i18n/translations",
 		},
 		Storage: StorageConfig{
-			Driver:      "local",
-			Root:        "uploads",
-			MaxFileSize: 10 * 1024 * 1024, // 10 MB
+			Driver:       "local",
+			Root:         "uploads",
+			MaxFileSize:  10 * 1024 * 1024, // 10 MB
+			Private:      false,
+			MirrorImages: true,
 		},
 		Cache: CacheConfig{
 			Driver:          "memory",
@@ -261,9 +267,11 @@ func Default() *Config {
 			ProfileDir:     "data/goofish-profile",
 			Headless:       true,
 			CallInterval:   "800ms",
-			DetailInterval: "2.5s",
-			ScanWorkers:    1,
+			DetailInterval: "8s",
+			ScanWorkers:    2,
 			ScanQueueSize:  32,
+			MaxEnrich:      30,
+			DebugDetail:    true,
 		},
 		AI: AIConfig{
 			Enabled: false,
@@ -279,6 +287,28 @@ func Default() *Config {
 	}
 }
 
+// firstEnv returns the first non-empty environment variable among keys.
+func firstEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// loadProjectDotEnv loads a root .env into the process env (does not override existing).
+func loadProjectDotEnv() {
+	for _, p := range []string{".env", "configs/.env.local"} {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		_ = loadDotEnv(data)
+		return
+	}
+}
+
 // Load loads configuration from a file.
 // If the file does not exist, default config is used.
 // Supports both YAML (.yaml/.yml) and .env formats.
@@ -286,6 +316,7 @@ func Default() *Config {
 // Env var format: APP_<SECTION>_<FIELD>, e.g. APP_SERVER_PORT, APP_DATABASE_DSN.
 func Load(path string) (*Config, error) {
 	cfg := Default()
+	loadProjectDotEnv()
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -471,27 +502,38 @@ func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("APP_I18N_TRANSLATIONS_PATH"); v != "" {
 		cfg.I18n.TranslationsPath = v
 	}
-	// Storage
-	if v := os.Getenv("APP_STORAGE_DRIVER"); v != "" {
-		cfg.Storage.Driver = v
+	// Storage (APP_STORAGE_* and Qiniu-style STORAGE_KIND / QINIU_*)
+	if v := firstEnv("APP_STORAGE_DRIVER", "STORAGE_KIND", "STORAGE_DRIVER"); v != "" {
+		switch strings.ToLower(v) {
+		case "qiniu", "kodo":
+			cfg.Storage.Driver = "kodo"
+		default:
+			cfg.Storage.Driver = v
+		}
 	}
-	if v := os.Getenv("APP_STORAGE_ROOT"); v != "" {
+	if v := firstEnv("APP_STORAGE_ROOT", "QINIU_BUCKET", "STORAGE_BUCKET"); v != "" {
 		cfg.Storage.Root = v
 	}
-	if v := os.Getenv("APP_STORAGE_REGION"); v != "" {
+	if v := firstEnv("APP_STORAGE_REGION", "QINIU_REGION", "STORAGE_REGION"); v != "" {
 		cfg.Storage.Region = v
 	}
-	if v := os.Getenv("APP_STORAGE_ENDPOINT"); v != "" {
+	if v := firstEnv("APP_STORAGE_ENDPOINT", "STORAGE_ENDPOINT"); v != "" {
 		cfg.Storage.Endpoint = v
 	}
-	if v := os.Getenv("APP_STORAGE_ACCESS_KEY"); v != "" {
+	if v := firstEnv("APP_STORAGE_ACCESS_KEY", "QINIU_ACCESS_KEY", "STORAGE_ACCESS_KEY"); v != "" {
 		cfg.Storage.AccessKey = v
 	}
-	if v := os.Getenv("APP_STORAGE_SECRET_KEY"); v != "" {
+	if v := firstEnv("APP_STORAGE_SECRET_KEY", "QINIU_SECRET_KEY", "STORAGE_SECRET_KEY"); v != "" {
 		cfg.Storage.SecretKey = v
 	}
-	if v := os.Getenv("APP_STORAGE_PUBLIC_URL_BASE"); v != "" {
+	if v := firstEnv("APP_STORAGE_PUBLIC_URL_BASE", "QINIU_DOMAIN", "STORAGE_DOMAIN"); v != "" {
 		cfg.Storage.PublicURLBase = v
+	}
+	if v := firstEnv("APP_STORAGE_PRIVATE", "QINIU_PRIVATE", "STORAGE_PRIVATE"); v != "" {
+		cfg.Storage.Private = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v := firstEnv("APP_STORAGE_MIRROR_IMAGES", "STORAGE_MIRROR_IMAGES"); v != "" {
+		cfg.Storage.MirrorImages = strings.EqualFold(v, "true") || v == "1"
 	}
 	// Cache
 	if v := os.Getenv("APP_CACHE_DRIVER"); v != "" {

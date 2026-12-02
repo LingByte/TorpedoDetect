@@ -67,9 +67,10 @@ func onRadarScanFinished(_ context.Context, e *eventbus.Event) error {
 
 func onRadarScanFailed(_ context.Context, e *eventbus.Event) error {
 	p, _ := e.Payload.(map[string]any)
-	logger.Lg.Warn("radar scan failed",
-		zap.Any("runId", p["runId"]),
-		zap.Any("error", p["error"]),
-	)
+	fields := []zap.Field{zap.Any("runId", p["runId"]), zap.Any("error", p["error"])}
+	if cause, ok := p["cause"]; ok && cause != nil && cause != p["error"] {
+		fields = append(fields, zap.Any("cause", cause))
+	}
+	logger.Lg.Warn("radar scan failed", fields...)
 	return nil
 }

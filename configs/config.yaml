@@ -6,6 +6,7 @@ server:
   readTimeout: 30s
   writeTimeout: 240s
   idleTimeout: 60s
+  apiToken: ""                # non-empty enables Bearer auth on radar write/debug routes
 
 database:
   driver: sqlite          # mysql | postgres | sqlite
@@ -70,20 +71,19 @@ i18n:
   fallbackLocale: en       # fallback language (used when translation is missing)
   translationsPath: i18n/translations  # translation files directory
 
-# Object storage (ling-base/stores) — built-in module
-# Default: local backend (local filesystem, zero cloud SDK dependency).
-# To switch to cloud storage, set driver and go get the corresponding module:
-#   go get github.com/LingByte/ling-base/stores/s3
-#   go get github.com/LingByte/ling-base/stores/oss
+# Object storage — credentials via .env (STORAGE_KIND / QINIU_*), never commit secrets
+# driver: local | kodo | qiniu
 storage:
-  driver: local            # local | s3 | oss | cos | minio | kodo | tos | obs | ks3
-  root: uploads            # local: root directory; cloud: bucket name
-  region: ""               # cloud storage region
-  endpoint: ""             # custom endpoint (MinIO / S3-compatible)
-  accessKey: ""            # cloud storage AccessKey
-  secretKey: ""            # cloud storage SecretKey
-  publicUrlBase: ""        # public access base URL (empty = use default)
-  maxFileSize: 10485760    # max file size in bytes (10 MB, 0 = unlimited)
+  driver: kodo             # overridden by STORAGE_KIND=qiniu
+  root: seadrama           # bucket name (QINIU_BUCKET)
+  region: huanan           # QINIU_REGION
+  endpoint: ""
+  accessKey: "LMAHbl4_wT8WdZcUiddUrxwpyt6OnETurVuASquK"            # QINIU_ACCESS_KEY
+  secretKey: "m7yA3l1ea_f1rCUtIPvNBZIK-9NNo05A4-HK6vu9"            # QINIU_SECRET_KEY
+  publicUrlBase: https://soul.lingecho.com  # QINIU_DOMAIN
+  private: true            # QINIU_PRIVATE
+  mirrorImages: true       # download goofish images → object storage on scan
+  maxFileSize: 10485760    # 10 MB
 
 # Cache (ling-base/common/cache) — built-in module
 # Default: memory backend (in-process, zero external dependencies).
@@ -114,12 +114,14 @@ fallback:
 
 # Xianyu / Goofish radar collector (production only)
 radar:
-  profileDir: data/goofish-profile
+  profileDir: data/goofish-profile # legacy default; migrated into session pool on first boot
   headless: true                  # scans run headless; login opens a visible window
   callInterval: 800ms             # min gap between search mtop calls
-  detailInterval: 2.5s            # min gap between detail enrich (want/desc); keep slow to avoid风控
-  scanWorkers: 1                  # worker pool size (1 = serial; one chromedp session)
-  scanQueueSize: 32               # pending scan job buffer; full → reject with 队列已满
+  detailInterval: 8s              # min gap between detail enrich; too low trips RGV587 / TIMEOUT
+  scanWorkers: 2                  # worker pool size (capped by available sessions)
+  scanQueueSize: 32               # hard queue capacity (reject when full)
+  maxEnrich: 30                   # max listings to detail-enrich per scan
+  debugDetail: true               # enable GET /api/v1/radar/debug/detail
 
 # OpenAI-compatible chat for OpportunityBrief (seller-side)
 # Env overrides: APP_AI_ENABLED / APP_AI_BASE_URL / APP_AI_API_KEY / APP_AI_MODEL

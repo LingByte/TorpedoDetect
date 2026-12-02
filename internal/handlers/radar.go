@@ -4,10 +4,12 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/LingByte/TorpedoDetect/internal/models"
-	"github.com/LingByte/TorpedoDetect/internal/radar"
+	"github.com/LingByte/TorpedoDetect/internal/radar/goofish"
 	"github.com/LingByte/TorpedoDetect/internal/types"
 	"github.com/LingByte/TorpedoDetect/pkg/common/response"
 	respgin "github.com/LingByte/TorpedoDetect/pkg/common/response/gin"
@@ -204,17 +206,26 @@ func (h *Handlers) ScanWatch(c *gin.Context) {
 		respgin.FailWithCode(c, response.CodeInternal, "radar service not ready", nil)
 		return
 	}
+	// Fail fast with UI-friendly copy before queuing a doomed job.
+	if h.sessions != nil && !h.sessions.HasAvailable() {
+		lease, err := h.sessions.Acquire(c.Request.Context())
+		if err != nil {
+			code := response.CodeUnauthorized
+			if goofish.IsRiskErr(err) {
+				code = response.CodeForbidden
+			}
+			respgin.FailWithCode(c, code, goofish.UserMessage(err), gin.H{"needLogin": errors.Is(err, goofish.ErrNotLoggedIn)})
+			return
+		}
+		lease.Release()
+	}
 	run, err := h.radar.StartWatchScan(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			respgin.FailWithCode(c, response.CodeNotFound, "关注不存在（ID 可能已失效，请刷新关注列表后重试）", nil)
 			return
 		}
-		if errors.Is(err, radar.ErrQueueFull) {
-			respgin.FailWithCode(c, response.CodeRateLimited, err.Error(), nil)
-			return
-		}
-		respgin.FailWithCode(c, response.CodeInternal, err.Error(), nil)
+		respgin.FailWithCode(c, response.CodeInternal, goofish.UserMessage(err), nil)
 		return
 	}
 	respgin.Success(c, types.ToScanRunResponse(run))
@@ -378,46 +389,65 @@ func (h *Handlers) RadarStatus(c *gin.Context) {
 	})
 }
 
-// GetGoofishSession returns login / cooldown status.
+// GetGoofishSession is a legacy alias for the first/default pool session.
 func (h *Handlers) GetGoofishSession(c *gin.Context) {
-	if h.goofish == nil {
-		respgin.WriteError(c, response.New(response.CodeInternal, "goofish session not initialized"))
-		return
-	}
-	st, err := h.goofish.Status(c.Request.Context())
+	row, sess, err := h.defaultSession()
 	if err != nil {
 		respgin.WriteError(c, response.New(response.CodeInternal, err.Error()))
 		return
 	}
-	respgin.Success(c, gin.H{
-		"available":     true,
-		"loggedIn":      st.LoggedIn,
-		"userId":        st.Account.UserID,
-		"nick":          st.Account.Nick,
-		"profileDir":    st.ProfileDir,
-		"headless":      st.Headless,
-		"inCooldown":    st.InCooldown,
-		"cooldownUntil": st.CooldownUntil,
-		"loginPending":  st.LoginPending,
-		"loginError":    st.LoginError,
-		"loginUrl":      st.LoginURL,
-		"qrImage":       st.QRImage,
-	})
-}
-
-// LoginGoofishSession starts headless QR login and returns a QR image for the web UI.
-func (h *Handlers) LoginGoofishSession(c *gin.Context) {
-	if h.goofish == nil {
-		respgin.FailWithCode(c, response.CodeInternal, "goofish session not initialized", nil)
+	st, err := sess.Status(c.Request.Context())
+	if err != nil {
+		respgin.WriteError(c, response.New(response.CodeInternal, err.Error()))
 		return
 	}
-	st, err := h.goofish.StartLoginInteractive(3 * time.Minute)
+	_, _ = h.sessions.RefreshLoginCache(row.ID)
+	respgin.Success(c, sessionStatusJSON(row.ID, row, st))
+}
+
+// ProbeGoofishDetail calls idle.pc.detail once for debugging (returns parsed fields / error).
+func (h *Handlers) ProbeGoofishDetail(c *gin.Context) {
+	itemID := strings.TrimSpace(c.Query("itemId"))
+	if itemID == "" {
+		respgin.FailWithCode(c, response.CodeBadRequest, "itemId required", nil)
+		return
+	}
+	if h.sessions == nil || !h.sessions.HasAvailable() {
+		respgin.FailWithCode(c, response.CodeForbidden, goofish.UserMessage(goofish.ErrNotLoggedIn), nil)
+		return
+	}
+	lease, err := h.sessions.Acquire(c.Request.Context())
 	if err != nil {
-		// Bypass i18n masking so the UI shows the real chrome/profile error.
+		respgin.FailWithCode(c, response.CodeForbidden, goofish.UserMessage(err), nil)
+		return
+	}
+	defer lease.Release()
+	if lease.Session.NeedVerify() || lease.Session.CooldownUntil().After(time.Now()) {
+		respgin.FailWithCode(c, response.CodeForbidden, goofish.UserMessage(goofish.ErrRiskControl), gin.H{
+			"needVerify": lease.Session.NeedVerify(),
+			"verifyUrl":  lease.Session.VerifyURL(),
+		})
+		return
+	}
+	col := goofish.NewCollector(lease.Session)
+	res := col.ProbeDetail(c.Request.Context(), itemID)
+	respgin.Success(c, res)
+}
+
+// LoginGoofishSession starts QR login on the default session (legacy).
+func (h *Handlers) LoginGoofishSession(c *gin.Context) {
+	row, sess, err := h.defaultSession()
+	if err != nil {
+		respgin.FailWithCode(c, response.CodeInternal, err.Error(), nil)
+		return
+	}
+	st, err := sess.StartLoginInteractive(3 * time.Minute)
+	if err != nil {
 		respgin.FailWithCode(c, response.CodeInternal, err.Error(), nil)
 		return
 	}
 	respgin.Success(c, gin.H{
+		"id":           fmt.Sprintf("%d", row.ID),
 		"started":      true,
 		"loginPending": st.LoginPending,
 		"loginUrl":     st.LoginURL,
@@ -430,15 +460,18 @@ func (h *Handlers) LoginGoofishSession(c *gin.Context) {
 	})
 }
 
-// ClearGoofishSession deletes the browser profile.
+// ClearGoofishSession deletes the default session profile (legacy).
 func (h *Handlers) ClearGoofishSession(c *gin.Context) {
-	if h.goofish == nil {
-		respgin.WriteError(c, response.New(response.CodeInternal, "goofish session not initialized"))
-		return
-	}
-	if err := h.goofish.ClearProfile(); err != nil {
+	row, sess, err := h.defaultSession()
+	if err != nil {
 		respgin.WriteError(c, response.New(response.CodeInternal, err.Error()))
 		return
 	}
-	respgin.Success(c, gin.H{"cleared": true})
+	if err := sess.ClearProfile(); err != nil {
+		respgin.WriteError(c, response.New(response.CodeInternal, err.Error()))
+		return
+	}
+	_ = h.sessions.SetEnabled(row.ID, true)
+	_, _ = h.sessions.RefreshLoginCache(row.ID)
+	respgin.Success(c, gin.H{"cleared": true, "id": fmt.Sprintf("%d", row.ID)})
 }
