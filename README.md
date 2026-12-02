@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/logo.png" width="120" alt="TorpedoDetect">
-</p>
-
 # TorpedoDetect
 
 HTTP REST API 服务，基于 ling-base bootstrap 框架。

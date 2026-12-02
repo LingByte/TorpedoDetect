@@ -27,6 +27,7 @@ Thumbs.db
 # Environment
 .env
 .env.local
+configs/.env.local
 *.pem
 *.key
 # 保留 configs/ 下的模板 .env 文件
