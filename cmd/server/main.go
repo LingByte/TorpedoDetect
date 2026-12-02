@@ -12,26 +12,26 @@ import (
 	"github.com/LingByte/TorpedoDetect/internal/configs"
 	"github.com/LingByte/TorpedoDetect/internal/constants"
 	"github.com/LingByte/TorpedoDetect/internal/handlers"
+	"github.com/LingByte/TorpedoDetect/internal/handlers/webui"
 	"github.com/LingByte/TorpedoDetect/internal/listeners"
 	localmw "github.com/LingByte/TorpedoDetect/internal/middlewares"
 	"github.com/LingByte/TorpedoDetect/internal/models"
 	"github.com/LingByte/TorpedoDetect/internal/radar"
 	"github.com/LingByte/TorpedoDetect/internal/radar/goofish"
-	pkgcache "github.com/LingByte/TorpedoDetect/pkg/cache"
-	pkglock "github.com/LingByte/TorpedoDetect/pkg/lock"
-	pkgretry "github.com/LingByte/TorpedoDetect/pkg/retry"
-	pkgfallback "github.com/LingByte/TorpedoDetect/pkg/fallback"
-	pkgstorage "github.com/LingByte/TorpedoDetect/pkg/storage"
 	"github.com/LingByte/TorpedoDetect/pkg/apidocs"
 	"github.com/LingByte/TorpedoDetect/pkg/bootstrap"
-	"github.com/LingByte/TorpedoDetect/pkg/common/jwtutil"
-	jwtingin "github.com/LingByte/TorpedoDetect/pkg/common/jwtutil/gin"
+	pkgcache "github.com/LingByte/TorpedoDetect/pkg/cache"
+	"github.com/LingByte/TorpedoDetect/pkg/common/eventbus"
 	"github.com/LingByte/TorpedoDetect/pkg/common/i18n"
 	i18ngin "github.com/LingByte/TorpedoDetect/pkg/common/i18n/gin"
-	respgin "github.com/LingByte/TorpedoDetect/pkg/common/response/gin"
-	"github.com/LingByte/TorpedoDetect/pkg/common/response"
 	"github.com/LingByte/TorpedoDetect/pkg/common/logger"
 	"github.com/LingByte/TorpedoDetect/pkg/common/middleware"
+	"github.com/LingByte/TorpedoDetect/pkg/common/response"
+	respgin "github.com/LingByte/TorpedoDetect/pkg/common/response/gin"
+	pkgfallback "github.com/LingByte/TorpedoDetect/pkg/fallback"
+	pkgretry "github.com/LingByte/TorpedoDetect/pkg/retry"
+	pkgstorage "github.com/LingByte/TorpedoDetect/pkg/storage"
+	webembed "github.com/LingByte/TorpedoDetect/web"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -110,7 +110,6 @@ func main() {
 		// dev/test: AutoMigrate; prod: manual SQL migrations
 		if cfg.App.Environment == "dev" || cfg.App.Environment == "test" {
 			appOpts = append(appOpts, bootstrap.WithAutoMigrate(db,
-				&models.User{},
 				&models.Watch{},
 				&models.Listing{},
 				&models.ListingSnapshot{},
@@ -120,17 +119,17 @@ func main() {
 	}
 
 	callInterval, _ := time.ParseDuration(cfg.Radar.CallInterval)
+	detailInterval, _ := time.ParseDuration(cfg.Radar.DetailInterval)
 	collector, gfSession, err := radar.BuildCollector(radar.CollectorOptions{
-		ProfileDir:   cfg.Radar.ProfileDir,
-		Headless:     cfg.Radar.Headless,
-		CallInterval: callInterval,
+		ProfileDir:     cfg.Radar.ProfileDir,
+		Headless:       cfg.Radar.Headless,
+		CallInterval:   callInterval,
+		DetailInterval: detailInterval,
 	})
 	if err != nil {
 		logger.Lg.Error("failed to init goofish collector", zap.Error(err))
 		os.Exit(1)
 	}
-	radarSvc := radar.NewService(db, collector)
-
 	// Initialize object storage (pkg/storage, default local backend)
 	if err = pkgstorage.Init(
 		cfg.Storage.Driver, cfg.Storage.Root, cfg.Storage.Region,
@@ -147,12 +146,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Initialize distributed lock (pkg/lock, default memory backend)
-	if err = pkglock.Init(cfg.Lock.Driver, cfg.Lock.DefaultTTL, cfg.Lock.RetryDelay); err != nil {
-		logger.Lg.Error("failed to init lock manager", zap.Error(err))
-		os.Exit(1)
-	}
-
 	// Initialize retry strategy (pkg/retry)
 	pkgretry.Init(cfg.Retry.MaxAttempts, cfg.Retry.InitialDelay, cfg.Retry.MaxDelay, cfg.Retry.Factor, cfg.Retry.Jitter)
 
@@ -165,9 +158,10 @@ func main() {
 		middleware.TimeoutConfig{
 			DefaultTimeout: 30 * time.Second,
 			EndpointTimeouts: map[string]time.Duration{
-				"/api/v1/radar/watches/":     3 * time.Minute, // scan under /watches/:id/scan
-				"/api/v1/radar/session/login": 20 * time.Second,
-				"/api/v1/radar/session":       45 * time.Second,
+				"/api/v1/radar/watches/":          5 * time.Minute,  // scan + detail enrich under /watches/:id/scan
+				"/api/v1/radar/session/login":     45 * time.Second, // passport QR generate
+				"/api/v1/radar/session":           20 * time.Second,
+				"/api/v1/radar/opportunity/brief": 90 * time.Second, // AI opportunity brief
 			},
 			FallbackResponse: map[string]interface{}{"error": "service_unavailable", "message": "service temporarily unavailable"},
 		},
@@ -177,30 +171,14 @@ func main() {
 			OpenTimeout:           recoveryTimeout,
 			MaxConcurrentRequests: cfg.CircuitBreaker.MinRequests,
 		},
-		true,                        // enableTimeout
-		cfg.CircuitBreaker.Enabled,  // enableCircuitBreaker
+		true,                       // enableTimeout
+		cfg.CircuitBreaker.Enabled, // enableCircuitBreaker
 	)
 
-	// Initialize JWT authentication (ling-base/common/jwtutil)
-	accessTTL, _ := time.ParseDuration(cfg.JWT.AccessTTL)
-	refreshTTL, _ := time.ParseDuration(cfg.JWT.RefreshTTL)
-	jwtAuth, err := jwtutil.New(jwtutil.Config{
-		Secret:     []byte(cfg.JWT.Secret),
-		Issuer:     cfg.JWT.Issuer,
-		AccessTTL:  accessTTL,
-		RefreshTTL: refreshTTL,
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to init JWT: %v\n", err)
-		os.Exit(1)
-	}
-	info.JWTAuth = jwtAuth
-
 	app := bootstrap.New(info.Name, appOpts...)
-
-	// Register event listeners (post-processing for domain events)
+	radarSvc := radar.NewService(db, collector, app.Events())
 	app.AddInitHook(constants.HookRegisterListeners, func(ctx context.Context) error {
-		listeners.Register(db)
+		listeners.Register(app.Events())
 		return nil
 	})
 
@@ -211,7 +189,7 @@ func main() {
 		db:          db,
 		radar:       radarSvc,
 		goofish:     gfSession,
-		jwtAuth:     jwtAuth,
+		events:      app.Events(),
 		i18nManager: i18nManager,
 	})
 	// Register cache as a lifecycle component (graceful shutdown)
@@ -237,8 +215,8 @@ type httpServerComponent struct {
 	db          *gorm.DB
 	radar       *radar.Service
 	goofish     *goofish.Session
+	events      eventbus.Bus
 	server      *http.Server
-	jwtAuth     *jwtutil.Auth
 	i18nManager *i18n.Manager
 }
 
@@ -289,15 +267,6 @@ func (c *httpServerComponent) Start(ctx context.Context) error {
 	r.Use(i18ngin.Middleware(c.i18nManager))
 	r.Use(localmw.RateLimit(c.cfg.RateLimit))
 	r.Use(middleware.CircuitBreakerMiddleware())
-	// JWT auth middleware (only when enabled; public paths are skipped)
-	if c.cfg.JWT.Enabled && c.jwtAuth != nil {
-		r.Use(jwtingin.Middleware(c.jwtAuth, jwtingin.WithPublicPaths(
-			"/health", "/live", "/ready", "/api/v1/version",
-			"/api/v1/auth/login", "/api/v1/auth/refresh",
-			"/api/v1/register",
-			"/docs", "/openapi",
-		)))
-	}
 	// Mount apidocs first to get huma.API (for registering routes with OpenAPI docs)
 	docsEnabled := c.cfg.Docs.Enabled
 	api := apidocs.Mount(r, apidocs.Options{
@@ -310,8 +279,18 @@ func (c *httpServerComponent) Start(ctx context.Context) error {
 	})
 
 	// Create handlers and register routes (humax.Group: Gin + OpenAPI docs)
-	h := handlers.New(c.cfg, *c.info, c.db, c.radar, c.goofish)
+	h := handlers.New(c.cfg, *c.info, c.db, c.radar, c.goofish, c.events)
 	h.Register(r, api)
+
+	// Embedded SPA (built from web/ via vite). Must register after API routes.
+	if dist, err := webembed.DistFS(); err != nil {
+		logger.Lg.Warn("web embed unavailable", zap.Error(err))
+	} else if indexHTML, err := webembed.IndexHTML(); err != nil {
+		logger.Lg.Warn("web index unavailable", zap.Error(err))
+	} else {
+		webui.Mount(r, dist, indexHTML)
+		logger.Lg.Info("embedded web UI mounted")
+	}
 
 	c.server = &http.Server{
 		Addr:         fmt.Sprintf(":%d", c.cfg.Server.Port),

@@ -30,18 +30,28 @@ type Config struct {
 	I18n           I18nConfig           `yaml:"i18n"`
 	Storage        StorageConfig        `yaml:"storage"`
 	Cache          CacheConfig          `yaml:"cache"`
-	Lock           LockConfig           `yaml:"lock"`
 	Retry          RetryConfig          `yaml:"retry"`
 	Fallback       FallbackConfig       `yaml:"fallback"`
 	Radar          RadarConfig          `yaml:"radar"`
+	AI             AIConfig             `yaml:"ai"`
 	App            AppConfig            `yaml:"app"`
 }
 
 // RadarConfig configures Xianyu/Goofish radar collection.
 type RadarConfig struct {
-	ProfileDir   string `yaml:"profileDir"`   // browser profile for goofish
-	Headless     bool   `yaml:"headless"`     // headless browser for scans
-	CallInterval string `yaml:"callInterval"` // min interval between mtop calls
+	ProfileDir     string `yaml:"profileDir"`     // browser profile for goofish
+	Headless       bool   `yaml:"headless"`       // headless browser for scans
+	CallInterval   string `yaml:"callInterval"`   // min gap between search mtop calls
+	DetailInterval string `yaml:"detailInterval"` // min gap between detail enrich calls (longer = safer)
+}
+
+// AIConfig is OpenAI-compatible chat settings for OpportunityBrief.
+type AIConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	BaseURL string `yaml:"baseURL"` // e.g. https://api.openai.com/v1
+	APIKey  string `yaml:"apiKey"`
+	Model   string `yaml:"model"`
+	Timeout string `yaml:"timeout"` // e.g. 45s
 }
 
 type ServerConfig struct {
@@ -91,7 +101,7 @@ type CircuitBreakerConfig struct {
 type DocsConfig struct {
 	Enabled    bool   `yaml:"enabled"`
 	Path       string `yaml:"path"`
-	Theme      string `yaml:"theme"`      // scalar, swagger, redoc, stoplight
+	Theme      string `yaml:"theme"` // scalar, swagger, redoc, stoplight
 	DarkMode   bool   `yaml:"darkMode"`
 	CDNMode    string `yaml:"cdnMode"`    // public, selfhosted, custom
 	CDNBaseURL string `yaml:"cdnBaseUrl"` // base URL for selfhosted mode
@@ -139,18 +149,6 @@ type CacheConfig struct {
 	Driver          string `yaml:"driver"`          // memory | redis | bigcache | freecache | ristretto
 	DefaultTTL      string `yaml:"defaultTTL"`      // default TTL (e.g. 10m, 1h)
 	CleanupInterval string `yaml:"cleanupInterval"` // memory: GC interval
-	// Redis-specific (empty = reuse top-level redis config)
-	RedisAddr     string `yaml:"redisAddr"`
-	RedisPassword string `yaml:"redisPassword"`
-	RedisDB       int    `yaml:"redisDB"`
-}
-
-// LockConfig holds distributed lock configuration (ling-base/common/lock).
-// Default backend is memory (in-process, single instance).
-type LockConfig struct {
-	Driver     string `yaml:"driver"`     // memory | redis | etcd | zookeeper | consul | mysql | postgres
-	DefaultTTL string `yaml:"defaultTTL"` // default lock TTL (e.g. 10s, 30s)
-	RetryDelay string `yaml:"retryDelay"` // lock acquisition retry interval
 	// Redis-specific (empty = reuse top-level redis config)
 	RedisAddr     string `yaml:"redisAddr"`
 	RedisPassword string `yaml:"redisPassword"`
@@ -245,11 +243,6 @@ func Default() *Config {
 			DefaultTTL:      "10m",
 			CleanupInterval: "1m",
 		},
-		Lock: LockConfig{
-			Driver:     "memory",
-			DefaultTTL: "10s",
-			RetryDelay: "50ms",
-		},
 		Retry: RetryConfig{
 			MaxAttempts:  3,
 			InitialDelay: "100ms",
@@ -263,9 +256,17 @@ func Default() *Config {
 			StatusCode:     503,
 		},
 		Radar: RadarConfig{
-			ProfileDir:   "data/goofish-profile",
-			Headless:     true,
-			CallInterval: "400ms",
+			ProfileDir:     "data/goofish-profile",
+			Headless:       true,
+			CallInterval:   "800ms",
+			DetailInterval: "2.5s",
+		},
+		AI: AIConfig{
+			Enabled: false,
+			BaseURL: "https://api.openai.com/v1",
+			APIKey:  "",
+			Model:   "gpt-4o-mini",
+			Timeout: "45s",
 		},
 		App: AppConfig{
 			Name:        "TorpedoDetect",
@@ -495,13 +496,6 @@ func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("APP_CACHE_DEFAULT_TTL"); v != "" {
 		cfg.Cache.DefaultTTL = v
 	}
-	// Lock
-	if v := os.Getenv("APP_LOCK_DRIVER"); v != "" {
-		cfg.Lock.Driver = v
-	}
-	if v := os.Getenv("APP_LOCK_DEFAULT_TTL"); v != "" {
-		cfg.Lock.DefaultTTL = v
-	}
 	// Retry
 	if v := os.Getenv("APP_RETRY_MAX_ATTEMPTS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
@@ -517,6 +511,22 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("APP_FALLBACK_MESSAGE"); v != "" {
 		cfg.Fallback.DefaultMessage = v
+	}
+	// AI (OpenAI-compatible)
+	if v := os.Getenv("APP_AI_ENABLED"); v != "" {
+		cfg.AI.Enabled = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v := os.Getenv("APP_AI_BASE_URL"); v != "" {
+		cfg.AI.BaseURL = v
+	}
+	if v := os.Getenv("APP_AI_API_KEY"); v != "" {
+		cfg.AI.APIKey = v
+	}
+	if v := os.Getenv("APP_AI_MODEL"); v != "" {
+		cfg.AI.Model = v
+	}
+	if v := os.Getenv("APP_AI_TIMEOUT"); v != "" {
+		cfg.AI.Timeout = v
 	}
 }
 

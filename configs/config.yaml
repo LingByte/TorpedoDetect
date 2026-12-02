@@ -96,17 +96,6 @@ cache:
   redisPassword: ""
   redisDB: 0
 
-# Distributed lock (ling-base/common/lock) — built-in module
-# Default: memory backend (in-process, single instance).
-# To switch to Redis: go get github.com/LingByte/ling-base/common/lock/redis
-lock:
-  driver: memory           # memory | redis | etcd | zookeeper | consul | mysql | postgres
-  defaultTTL: 10s          # default lock TTL
-  retryDelay: 50ms         # lock acquisition retry interval
-  redisAddr: ""            # redis-specific (empty = reuse top-level redis config)
-  redisPassword: ""
-  redisDB: 0
-
 # Retry strategy (ling-base/common/retry) — built-in module
 retry:
   maxAttempts: 3           # max attempts (including the first)
@@ -127,7 +116,17 @@ fallback:
 radar:
   profileDir: data/goofish-profile
   headless: true                  # scans run headless; login opens a visible window
-  callInterval: 400ms             # min gap between mtop calls
+  callInterval: 800ms             # min gap between search mtop calls
+  detailInterval: 2.5s            # min gap between detail enrich (want/desc); keep slow to avoid风控
+
+# OpenAI-compatible chat for OpportunityBrief (seller-side)
+# Env overrides: APP_AI_ENABLED / APP_AI_BASE_URL / APP_AI_API_KEY / APP_AI_MODEL
+ai:
+  enabled: false
+  baseURL: https://api.openai.com/v1
+  apiKey: ""
+  model: gpt-4o-mini
+  timeout: 45s
 
 app:
   name: TorpedoDetect

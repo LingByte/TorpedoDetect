@@ -187,7 +187,7 @@ func (h *Handlers) DeleteWatch(c *gin.Context) {
 	respgin.Success(c, gin.H{"deleted": true})
 }
 
-// ScanWatch triggers an immediate scan.
+// ScanWatch enqueues an async scan job and returns immediately with status=pending/running.
 func (h *Handlers) ScanWatch(c *gin.Context) {
 	var req types.IDRequest
 	if err := c.ShouldBindUri(&req); err != nil {
@@ -203,10 +203,38 @@ func (h *Handlers) ScanWatch(c *gin.Context) {
 		respgin.FailWithCode(c, response.CodeInternal, "radar service not ready", nil)
 		return
 	}
-	run, err := h.radar.RunWatch(c.Request.Context(), id)
+	run, err := h.radar.StartWatchScan(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			respgin.FailWithCode(c, response.CodeNotFound, "关注不存在（ID 可能已失效，请刷新关注列表后重试）", nil)
+			return
+		}
+		respgin.FailWithCode(c, response.CodeInternal, err.Error(), nil)
+		return
+	}
+	respgin.Success(c, types.ToScanRunResponse(run))
+}
+
+// GetScanRun returns one scan run (for async job polling).
+func (h *Handlers) GetScanRun(c *gin.Context) {
+	var req types.IDRequest
+	if err := c.ShouldBindUri(&req); err != nil {
+		respgin.WriteError(c, response.Err(response.CodeBadRequest))
+		return
+	}
+	id, err := req.ID()
+	if err != nil {
+		respgin.FailWithCode(c, response.CodeBadRequest, err.Error(), nil)
+		return
+	}
+	if h.radar == nil {
+		respgin.FailWithCode(c, response.CodeInternal, "radar service not ready", nil)
+		return
+	}
+	run, err := h.radar.GetScanRun(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			respgin.FailWithCode(c, response.CodeNotFound, "扫描记录不存在", nil)
 			return
 		}
 		respgin.FailWithCode(c, response.CodeInternal, err.Error(), nil)
@@ -312,6 +340,26 @@ func (h *Handlers) MarketReport(c *gin.Context) {
 	respgin.Success(c, rep)
 }
 
+// OpportunityBrief returns rule MarketReport plus seller-side AI brief.
+func (h *Handlers) OpportunityBrief(c *gin.Context) {
+	var req types.OpportunityBriefRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respgin.WriteError(c, response.New(response.CodeBadRequest, err.Error()))
+		return
+	}
+	if h.radar == nil {
+		respgin.WriteError(c, response.New(response.CodeInternal, "radar service not ready"))
+		return
+	}
+	aiCfg := h.cfg.AI
+	out, err := h.radar.OpportunityBriefForKeyword(c.Request.Context(), req.Keyword, req.Limit, req.TopN, aiCfg)
+	if err != nil {
+		respgin.FailWithCode(c, response.CodeInternal, err.Error(), nil)
+		return
+	}
+	respgin.Success(c, out)
+}
+
 // RadarStatus returns collector backend info.
 func (h *Handlers) RadarStatus(c *gin.Context) {
 	name := "goofish"
@@ -348,10 +396,11 @@ func (h *Handlers) GetGoofishSession(c *gin.Context) {
 		"loginPending":  st.LoginPending,
 		"loginError":    st.LoginError,
 		"loginUrl":      st.LoginURL,
+		"qrImage":       st.QRImage,
 	})
 }
 
-// LoginGoofishSession opens a visible browser for QR login (async; poll GET /session).
+// LoginGoofishSession starts headless QR login and returns a QR image for the web UI.
 func (h *Handlers) LoginGoofishSession(c *gin.Context) {
 	if h.goofish == nil {
 		respgin.FailWithCode(c, response.CodeInternal, "goofish session not initialized", nil)
@@ -367,11 +416,12 @@ func (h *Handlers) LoginGoofishSession(c *gin.Context) {
 		"started":      true,
 		"loginPending": st.LoginPending,
 		"loginUrl":     st.LoginURL,
+		"qrImage":      st.QRImage,
 		"loggedIn":     st.LoggedIn,
 		"userId":       st.Account.UserID,
 		"nick":         st.Account.Nick,
 		"profileDir":   st.ProfileDir,
-		"hint":         "已打开桌面浏览器窗口，请在窗口内扫码；前端轮询会话状态即可",
+		"hint":         "请使用闲鱼 App 扫描下方二维码；登录走 passport 接口，无需弹出 Chrome",
 	})
 }
 
