@@ -38,27 +38,30 @@ flowchart LR
 
 ## 扫描任务（有界协程池 + 两阶段）
 
-单浏览器 Profile 下 chromedp Session 串行持锁，因此默认 `scanWorkers=1`；请求入无界 FIFO 队列排队，worker 按序拉取（`scanQueueSize` 仅作深度告警阈值）。
+浏览器会话由 `SessionPool` 租约；同一 Profile 内 chromedp 串行。`scanWorkers` 受可用会话数约束；`scanQueueSize` 为**硬上限**（满则拒绝入队）。
 
 ```mermaid
 sequenceDiagram
   participant UI as 控制台
   participant API as HTTP
   participant Q as WorkerPool
+  participant P as SessionPool
   participant C as 采集内核
   participant DB as 存储
 
   UI->>API: 立即扫描
   API->>API: 登录 / 冷却预检
-  API->>Q: 入队（立即返回 pending）
+  API->>Q: 入队（满则 429；立即返回 pending）
+  Q->>P: Acquire 租约
+  P->>C: 绑定 Session
   Q->>C: Phase1 搜索
   C-->>Q: 列表卡片
-  Q->>DB: Upsert 列表
+  Q->>DB: Upsert 列表 + 商家
   Note over UI,DB: status=enriching，可轮询
-  Q->>C: Phase2 详情（慢间隔）
+  Q->>C: Phase2 详情（慢间隔 · maxEnrich）
   C-->>Q: 正文 / 想要 / 图
   Q->>DB: Upsert + 可选镜像
-  Q-->>UI: success / 中文失败说明
+  Q-->>UI: success / partial / 中文失败说明
 ```
 
 ## 模块边界
@@ -68,8 +71,8 @@ sequenceDiagram
 | `cmd/server` | 启动、组件生命周期、嵌入 SPA |
 | `internal/handlers` | HTTP / OpenAPI；`handlers/webui` 托管静态页 |
 | `internal/radar` | 扫描编排（WorkerPool）、行情、AI 简报 |
-| `internal/radar/goofish` | 浏览器会话、搜索与详情 mtop、用户可见错误文案 |
-| `internal/models` | Watch / Listing / ScanRun / Snapshot |
+| `internal/radar/goofish` | SessionPool、搜索与详情 mtop、风控冷却、用户可见错误文案 |
+| `internal/models` | Watch / Listing / ScanRun / Session / Merchant / Event |
 | `web/` | React 控制台源码；构建产物 `web/dist` 被 embed |
 
 ## 明确不做（当前）
