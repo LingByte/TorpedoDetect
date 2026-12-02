@@ -2,85 +2,63 @@
 
 闲鱼（Goofish）公开在售雷达：采集列表 → 异步补详情 → 规则行情 / AI 商机简报 → 嵌入式控制台。
 
-## 总览
+爬虫细图与**问题清单**见 [CRAWLER.md](./CRAWLER.md)。
+
+## 总览（大模块）
 
 ```mermaid
-flowchart TB
-  subgraph UI["Web Console (Vite + React, go:embed)"]
-    SPA[关注 / 在售 / 高热与商机 / 会话]
-  end
+flowchart LR
+  classDef ui fill:#3B82F6,stroke:#1D4ED8,color:#FFFFFF,stroke-width:2px
+  classDef api fill:#8B5CF6,stroke:#6D28D9,color:#FFFFFF,stroke-width:2px
+  classDef orch fill:#F59E0B,stroke:#B45309,color:#1C1917,stroke-width:2px
+  classDef crawl fill:#10B981,stroke:#047857,color:#FFFFFF,stroke-width:2px
+  classDef store fill:#64748B,stroke:#334155,color:#FFFFFF,stroke-width:2px
+  classDef up fill:#EF4444,stroke:#B91C1C,color:#FFFFFF,stroke-width:2px
 
-  subgraph HTTP["Gin HTTP :7070"]
-    API["/api/v1/radar/*"]
-    Health["/health /live /ready"]
-    SPAMount["handlers/webui Mount"]
-  end
+  UI["控制台<br/>关注 / 商家 / 会话池"]
+  API["HTTP<br/>Gin :7070"]
+  ORCH["雷达编排<br/>扫描池 · 行情 · AI"]
+  CRAWL["Goofish 采集<br/>SessionPool · 搜索 · 详情"]
+  STORE["存储<br/>DB · 商家 · 七牛"]
+  UP["闲鱼"]
 
-  subgraph Core["internal/radar"]
-    Svc[Service]
-    Pool[WorkerPool 有界协程池]
-    Collect[goofish Collector]
-    Heat[Heat / PriceBand / Opportunity]
-    AI[OpportunityBrief AI client]
-  end
+  UI --> API
+  API --> ORCH
+  ORCH --> CRAWL
+  CRAWL --> UP
+  ORCH --> STORE
 
-  subgraph Browser["Chromedp + Profile"]
-    Session[Session 登录态]
-    Search["mtop search 列表"]
-    Detail["mtop idle.pc.detail 详情"]
-  end
-
-  subgraph Data["SQLite / MySQL"]
-    W[radar_watches]
-    L[radar_listings]
-    R[radar_scan_runs]
-    Snap[radar_snapshots]
-  end
-
-  SPA --> API
-  SPA --> SPAMount
-  API --> Svc
-  Svc --> Pool
-  Pool --> Collect
-  Collect --> Session
-  Session --> Search
-  Session --> Detail
-  Svc --> W
-  Svc --> L
-  Svc --> R
-  Svc --> Snap
-  API --> Heat
-  API --> AI
-  Heat --> L
-  AI --> L
+  class UI ui
+  class API api
+  class ORCH orch
+  class CRAWL crawl
+  class STORE store
+  class UP up
 ```
 
 ## 扫描任务（有界协程池 + 两阶段）
 
-单浏览器 Profile 下 chromedp Session 串行持锁，因此默认 `scanWorkers=1`；请求不再 `go func()`，而是入队，队列满则拒绝（背压）。
+单浏览器 Profile 下 chromedp Session 串行持锁，因此默认 `scanWorkers=1`；请求入无界 FIFO 队列排队，worker 按序拉取（`scanQueueSize` 仅作深度告警阈值）。
 
 ```mermaid
 sequenceDiagram
-  participant UI as Console
-  participant API as POST /watches/:id/scan
-  participant Q as WorkerPool queue
-  participant W as Worker
-  participant Search as mtop search
-  participant DB as Listings DB
-  participant Detail as mtop detail
+  participant UI as 控制台
+  participant API as HTTP
+  participant Q as WorkerPool
+  participant C as 采集内核
+  participant DB as 存储
 
-  UI->>API: 提交扫描
-  API->>Q: Submit(job)
-  API-->>UI: ScanRun pending（立即返回）
-  Q->>W: 取出 job
-  W->>Search: Phase1 拉列表
-  Search-->>W: cards
-  W->>DB: Upsert 列表字段
-  W-->>UI: status=enriching（轮询 GET /scans/:id）
-  W->>Detail: Phase2 慢间隔补详情
-  Detail-->>W: want/desc/images
-  W->>DB: Upsert 详情 + Heat
-  W-->>UI: status=success
+  UI->>API: 立即扫描
+  API->>API: 登录 / 冷却预检
+  API->>Q: 入队（立即返回 pending）
+  Q->>C: Phase1 搜索
+  C-->>Q: 列表卡片
+  Q->>DB: Upsert 列表
+  Note over UI,DB: status=enriching，可轮询
+  Q->>C: Phase2 详情（慢间隔）
+  C-->>Q: 正文 / 想要 / 图
+  Q->>DB: Upsert + 可选镜像
+  Q-->>UI: success / 中文失败说明
 ```
 
 ## 模块边界
@@ -90,7 +68,7 @@ sequenceDiagram
 | `cmd/server` | 启动、组件生命周期、嵌入 SPA |
 | `internal/handlers` | HTTP / OpenAPI；`handlers/webui` 托管静态页 |
 | `internal/radar` | 扫描编排（WorkerPool）、行情、AI 简报 |
-| `internal/radar/goofish` | 浏览器会话、搜索与详情 mtop |
+| `internal/radar/goofish` | 浏览器会话、搜索与详情 mtop、用户可见错误文案 |
 | `internal/models` | Watch / Listing / ScanRun / Snapshot |
 | `web/` | React 控制台源码；构建产物 `web/dist` 被 embed |
 

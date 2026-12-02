@@ -1,5 +1,13 @@
 # TorpedoDetect 文档
 
+## 文档索引
+
+| 文档 | 内容 |
+|------|------|
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | 系统总览（大模块彩色图）、扫描协程池 |
+| [CRAWLER.md](./CRAWLER.md) | 爬虫大模块彩色架构、扫描流程、**当前问题清单** |
+| [REFERENCES.md](./REFERENCES.md) | 外部参考 |
+
 ## 目录结构
 
 ```
@@ -7,9 +15,12 @@ TorpedoDetect/
 ├── cmd/server/          # 程序入口
 ├── internal/
 │   ├── configs/         # 配置定义与加载
-│   ├── handlers/        # 路由注册 + handler 实现
+│   ├── handlers/        # 路由注册 + handler 实现（含 webui）
+│   ├── listeners/       # eventbus 监听
 │   ├── middlewares/     # 项目特定中间件
-│   └── models/          # 数据模型
+│   ├── models/          # 数据模型
+│   └── radar/           # 扫描编排 + goofish 采集
+├── web/                 # React 控制台
 ├── configs/             # 配置文件（YAML / .env）
 ├── docker/              # Dockerfile + docker-compose
 ├── docs/                # 项目文档
@@ -21,10 +32,11 @@ TorpedoDetect/
 
 本项目采用分层架构，但不过度拆分：
 
-- **handlers**: 路由注册（`urls.go`）与 handler 实现分离，参考 LingEchoX 的 humax.Group 模式
-- **models**: 直接使用 GORM 定义数据模型，handler 直接操作 db
-- **configs**: 支持 YAML 和 .env 两种配置格式，环境变量可覆盖文件配置
-- **middlewares**: 仅保留项目特定中间件（如限流配置），通用中间件用 ling-base/middleware 库
+- **handlers**: 路由注册（`urls.go`）与 handler 实现分离；SPA 由 `handlers/webui` 托管
+- **radar / goofish**: 浏览器会话爬虫（搜索 + 详情），见 [CRAWLER.md](./CRAWLER.md)
+- **models**: GORM 模型；扫描结果写入 watches / listings / scan_runs
+- **configs**: YAML + `.env`，环境变量可覆盖
+- **middlewares**: 仅保留项目特定中间件；通用能力用 `pkg/common/middleware`
 
 ## 依赖的 ling-base 模块
 
