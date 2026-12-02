@@ -1,31 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { motion, AnimatePresence } from 'motion/react'
 import { toast } from 'sonner'
-import { api } from '@/lib/api'
+import { api, type SessionSlot } from '@/lib/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Separator } from '@/components/ui/separator'
-import { PageFade } from '@/components/motion/page'
-
-type SessionInfo = {
-  available?: boolean
-  loggedIn?: boolean
-  userId?: string
-  nick?: string
-  profileDir?: string
-  inCooldown?: boolean
-  loginPending?: boolean
-  loginError?: string
-  loginUrl?: string
-  qrImage?: string
-  note?: string
-}
+import { Input } from '@/components/ui/input'
+import { PageFade, Rise, Stagger } from '@/components/motion/page'
 
 export default function SessionPage() {
-  const [info, setInfo] = useState<SessionInfo | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [list, setList] = useState<SessionSlot[]>([])
+  const [busy, setBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
+  const [name, setName] = useState('')
+  const [qrFor, setQrFor] = useState<string | null>(null)
   const [qrImage, setQrImage] = useState('')
   const pollRef = useRef<number | null>(null)
 
@@ -36,203 +23,183 @@ export default function SessionPage() {
     }
   }
 
-  const applySession = (st: SessionInfo) => {
-    setInfo(st)
-    if (st.qrImage) {
-      setQrImage(st.qrImage)
-    }
-    if (st.loggedIn) {
-      stopPoll()
-      setBusy(false)
-      setQrImage('')
-      const who = st.nick ? `${st.nick}（${st.userId}）` : st.userId || '未知账号'
-      setMsg(`当前已登录：${who}`)
-      return 'loggedIn' as const
-    }
-    if (st.loginPending) {
-      setBusy(true)
-      setMsg('请用闲鱼 App 扫描本页二维码（后台无头等待，不会弹出 Chrome）')
-      return 'pending' as const
-    }
-    if (st.loginError) {
-      stopPoll()
-      setBusy(false)
-      setMsg(st.loginError)
-      return 'error' as const
-    }
-    setBusy(false)
-    return 'idle' as const
-  }
-
   const reload = async () => {
-    const st = await api.session()
-    return applySession(st)
-  }
-
-  const startPoll = () => {
-    stopPoll()
-    pollRef.current = window.setInterval(async () => {
-      try {
-        const state = await reload()
-        if (state === 'loggedIn') {
-          stopPoll()
-          toast.success('扫码登录成功')
-        } else if (state === 'error') {
-          stopPoll()
-          toast.error(msg || '登录失败')
-        }
-      } catch (e) {
-        setMsg((e as Error).message)
-      }
-    }, 2000)
+    const page = await api.listSessions()
+    setList(page.list || [])
+    return page.list || []
   }
 
   useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        const state = await reload()
-        if (!cancelled && state === 'pending') {
-          startPoll()
-        }
-      } catch (e) {
-        if (!cancelled) setMsg((e as Error).message)
-      }
-    })()
-    return () => {
-      cancelled = true
-      stopPoll()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    reload().catch((e: Error) => setMsg(e.message))
+    return () => stopPoll()
   }, [])
 
-  const login = async () => {
-    setBusy(true)
-    setQrImage('')
-    setMsg('正在后台生成登录二维码…')
-    stopPoll()
+  const create = async () => {
+    setBusy('create')
     try {
-      const st = await api.loginSession()
-      if (st.qrImage) {
-        setQrImage(st.qrImage)
-      }
-      setMsg(st.hint || '请用闲鱼 App 扫描本页二维码')
-      startPoll()
+      await api.createSession(name || '新会话')
+      setName('')
+      await reload()
+      toast.success('已添加会话，请扫码登录')
     } catch (e) {
-      setBusy(false)
-      setMsg((e as Error).message)
       toast.error((e as Error).message)
+    } finally {
+      setBusy(null)
     }
   }
 
-  const clear = async () => {
-    setBusy(true)
-    stopPoll()
-    setQrImage('')
+  const login = async (id: string) => {
+    setBusy(`login-${id}`)
+    setMsg('正在生成登录二维码…')
     try {
-      await api.clearSession()
-      setMsg('已清除浏览器 Profile，请重新获取二维码')
-      toast.message('会话已清除')
+      const st = await api.loginSessionById(id)
+      setQrFor(id)
+      setQrImage(st.qrImage || '')
+      setMsg('请用闲鱼 App 扫描二维码')
+      stopPoll()
+      pollRef.current = window.setInterval(async () => {
+        const rows = await reload()
+        const cur = rows.find((r) => r.id === id)
+        if (cur?.loggedIn) {
+          stopPoll()
+          setQrFor(null)
+          setQrImage('')
+          setBusy(null)
+          setMsg(`已登录：${cur.nick || cur.userId}`)
+          toast.success('扫码登录成功')
+        }
+      }, 2500)
+    } catch (e) {
+      toast.error((e as Error).message)
+      setBusy(null)
+    }
+  }
+
+  const resume = async (id: string) => {
+    setBusy(`resume-${id}`)
+    try {
+      await api.resumeSession(id)
+      await reload()
+      toast.success('已清除验证标记，可继续扫描')
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const toggle = async (s: SessionSlot) => {
+    setBusy(`en-${s.id}`)
+    try {
+      await api.updateSession(s.id, { enabled: !s.enabled })
       await reload()
     } catch (e) {
-      setMsg((e as Error).message)
+      toast.error((e as Error).message)
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
 
-  const displayName = info?.nick || (info?.userId ? `用户 ${info.userId}` : null)
-  const showQR = Boolean(qrImage) && !info?.loggedIn
+  const remove = async (id: string) => {
+    setBusy(`del-${id}`)
+    try {
+      await api.deleteSession(id)
+      await reload()
+      toast.message('已删除会话')
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
 
   return (
     <PageFade className="space-y-6">
       <div>
-        <h1 className="font-display text-3xl text-foam">会话</h1>
-        <p className="mt-1 text-sm text-mist">
-          在本页扫码登录闲鱼（passport 出码，不弹 Chrome；确认后才写入采集会话）
-        </p>
+        <h1 className="font-display text-3xl text-foam">会话池</h1>
+        <p className="mt-1 text-sm text-mist">多个闲鱼 Profile 轮转扫描；风控后可在此完成验证并恢复</p>
       </div>
 
-      <Card className="glow-radar">
+      <Card>
         <CardHeader>
-          <CardDescription>Goofish Session</CardDescription>
-          <CardTitle className="flex flex-wrap items-center gap-2">
-            {info?.loggedIn ? '已登录' : info?.loginPending ? '等待扫码' : '未登录'}
-            <Badge variant={info?.loggedIn ? 'default' : 'muted'}>
-              {info?.loggedIn ? 'ready' : info?.loginPending ? 'pending' : 'need login'}
-            </Badge>
-          </CardTitle>
+          <CardTitle>添加会话</CardTitle>
+          <CardDescription>每个会话独立 Chrome 用户目录，需各自扫码登录</CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4 text-sm text-mist">
-          <div className="rounded-lg border border-line bg-ink/40 p-4">
-            <div className="text-xs uppercase tracking-[0.18em] text-radar">当前账号</div>
-            {info?.loggedIn && displayName ? (
-              <div className="mt-2 space-y-1">
-                <div className="font-display text-xl text-foam">{displayName}</div>
-                <div className="font-mono text-xs text-mist">
-                  User ID：{info.userId || '—'}
-                  {info.nick ? ` · 昵称：${info.nick}` : ' · 昵称未读取到（仍以 User ID 为准）'}
-                </div>
-              </div>
-            ) : (
-              <div className="mt-2 text-foam">尚未登录。点击下方按钮获取二维码。</div>
-            )}
-          </div>
-
-          <AnimatePresence>
-            {showQR && (
-              <motion.div
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.96 }}
-                transition={{ duration: 0.3 }}
-                className="flex flex-col items-center gap-3 rounded-2xl border border-radar/30 bg-ink/50 p-5"
-              >
-                <div className="text-xs uppercase tracking-[0.2em] text-radar">闲鱼 App 扫码</div>
-                <img
-                  src={qrImage}
-                  alt="闲鱼登录二维码"
-                  className="h-56 w-56 rounded-xl border border-line bg-white object-contain p-2 shadow-[0_0_24px_rgba(45,212,191,0.15)]"
-                />
-                <p className="max-w-sm text-center text-xs leading-relaxed text-mist">
-                  打开闲鱼 App → 左上角扫一扫。确认登录后本页会自动变成「已登录」。
-                </p>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          <Separator />
-          <p>Profile：{info?.profileDir || '—'}</p>
-          {info?.inCooldown && <Badge variant="danger">风控冷却中</Badge>}
-          <div className="flex flex-wrap gap-3">
-            <Button disabled={busy && !showQR} onClick={login}>
-              {busy && !showQR
-                ? '生成二维码…'
-                : info?.loggedIn
-                  ? '重新扫码 / 切换账号'
-                  : showQR
-                    ? '刷新二维码'
-                    : '获取扫码登录'}
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={busy && !showQR}
-              onClick={() => reload().catch((e: Error) => setMsg(e.message))}
-            >
-              刷新状态
-            </Button>
-            <Button variant="danger" disabled={busy && !showQR} onClick={clear}>
-              清除会话
-            </Button>
-          </div>
-          {msg && <p className="rounded-md border border-line bg-ink/40 px-3 py-2 text-foam">{msg}</p>}
-          <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed">
-            <li>获取二维码走官方 passport 接口，通常 1 秒内返回，不弹窗。</li>
-            <li>二维码约两分钟过期；过期点「刷新二维码」。</li>
-            <li>扫码确认后才会把 Cookie 写入采集 Profile。</li>
-          </ul>
+        <CardContent className="flex flex-wrap gap-3">
+          <Input
+            className="max-w-xs"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="名称（可选）"
+          />
+          <Button disabled={busy === 'create'} onClick={create}>
+            {busy === 'create' ? '创建中…' : '新建会话'}
+          </Button>
         </CardContent>
       </Card>
+
+      {msg && <div className="rounded-lg border border-line bg-panel-2 px-4 py-3 text-sm text-foam">{msg}</div>}
+
+      {qrImage && (
+        <Card>
+          <CardHeader>
+            <CardTitle>扫码登录</CardTitle>
+            <CardDescription>会话 {qrFor}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <img src={qrImage} alt="登录二维码" className="mx-auto max-w-[240px] rounded-lg border border-line" />
+          </CardContent>
+        </Card>
+      )}
+
+      <Stagger className="grid gap-4">
+        {list.map((s) => (
+          <Rise key={s.id}>
+            <Card>
+              <CardContent className="flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-display text-lg text-foam">{s.name || '会话'}</h3>
+                    <Badge variant={s.loggedIn ? 'default' : 'muted'}>{s.loggedIn ? '已登录' : '未登录'}</Badge>
+                    <Badge variant={s.enabled ? 'default' : 'muted'}>{s.enabled ? '启用' : '停用'}</Badge>
+                    {s.needVerify && <Badge variant="danger">需验证</Badge>}
+                    {s.inCooldown && <Badge variant="amber">冷却中</Badge>}
+                  </div>
+                  <p className="mt-1 text-sm text-mist">
+                    {s.loggedIn ? `${s.nick || ''} ${s.userId || ''}`.trim() || '已登录' : '点击登录获取二维码'}
+                  </p>
+                  <p className="mt-1 font-mono text-xs text-mist/80">{s.profileDir}</p>
+                  {s.needVerify && s.verifyUrl && (
+                    <p className="mt-2 text-sm text-amber-200/90">
+                      请在浏览器打开验证页完成滑块后点「已完成验证」：
+                      <a className="ml-1 underline" href={s.verifyUrl} target="_blank" rel="noreferrer">
+                        打开验证链接
+                      </a>
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" disabled={!!busy} onClick={() => login(s.id)}>
+                    登录
+                  </Button>
+                  {s.needVerify && (
+                    <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => resume(s.id)}>
+                      已完成验证
+                    </Button>
+                  )}
+                  <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => toggle(s)}>
+                    {s.enabled ? '停用' : '启用'}
+                  </Button>
+                  <Button size="sm" variant="danger" disabled={!!busy} onClick={() => remove(s.id)}>
+                    删除
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </Rise>
+        ))}
+        {list.length === 0 && <div className="py-12 text-center text-mist">还没有会话，先新建一个</div>}
+      </Stagger>
     </PageFade>
   )
 }

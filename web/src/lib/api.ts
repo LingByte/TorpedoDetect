@@ -64,6 +64,44 @@ export type ScanRun = {
   finishedAt?: string
 }
 
+export type SessionSlot = {
+  id: string
+  name?: string
+  available?: boolean
+  enabled?: boolean
+  loggedIn?: boolean
+  userId?: string
+  nick?: string
+  profileDir?: string
+  inCooldown?: boolean
+  needVerify?: boolean
+  verifyUrl?: string
+  loginPending?: boolean
+  loginError?: string
+  loginUrl?: string
+  qrImage?: string
+}
+
+export type Merchant = {
+  id: string
+  sellerId: string
+  nick: string
+  location?: string
+  listingCount: number
+  firstSeenAt: string
+  lastSeenAt: string
+  lastNewItemAt?: string
+  lastNewItemId?: string
+}
+
+export type MerchantEvent = {
+  id: string
+  sellerId: string
+  itemId: string
+  event: string
+  occurredAt: string
+}
+
 export type MarketReport = {
   keyword: string
   sampleSize: number
@@ -152,18 +190,54 @@ export const api = {
   status: () => request<{ collector: string; mode: string; note: string }>('/api/v1/radar/status'),
   session: () =>
     request<{
+      id?: string
+      name?: string
       available: boolean
       loggedIn: boolean
+      enabled?: boolean
       userId?: string
       nick?: string
       profileDir?: string
       inCooldown?: boolean
+      needVerify?: boolean
+      verifyUrl?: string
       loginPending?: boolean
       loginError?: string
       loginUrl?: string
       qrImage?: string
       note?: string
     }>('/api/v1/radar/session'),
+  listSessions: async () => {
+    const page = await request<Page<SessionSlot>>('/api/v1/radar/sessions')
+    return { ...page, list: (page.list || []).map((s) => ({ ...s, id: snowflakeId(s.id) })) }
+  },
+  createSession: (name: string) =>
+    request<SessionSlot>('/api/v1/radar/sessions', { method: 'POST', body: JSON.stringify({ name }) }),
+  loginSessionById: (id: string) =>
+    request<{
+      id?: string
+      started?: boolean
+      loginPending?: boolean
+      loginUrl?: string
+      qrImage?: string
+      loggedIn: boolean
+      userId?: string
+      nick?: string
+      hint?: string
+    }>(`/api/v1/radar/sessions/${encodeURIComponent(snowflakeId(id))}/login`, { method: 'POST' }),
+  resumeSession: (id: string) =>
+    request<SessionSlot>(`/api/v1/radar/sessions/${encodeURIComponent(snowflakeId(id))}/resume`, {
+      method: 'POST',
+    }),
+  updateSession: (id: string, body: { name?: string; enabled?: boolean }) =>
+    request<SessionSlot>(`/api/v1/radar/sessions/${encodeURIComponent(snowflakeId(id))}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteSession: (id: string) =>
+    request<{ deleted: boolean }>(`/api/v1/radar/sessions/${encodeURIComponent(snowflakeId(id))}`, {
+      method: 'DELETE',
+    }),
   loginSession: () =>
     request<{
       started?: boolean
@@ -178,6 +252,22 @@ export const api = {
       method: 'POST',
     }),
   clearSession: () => request<{ cleared: boolean }>('/api/v1/radar/session', { method: 'DELETE' }),
+  listMerchants: async (keyword = '') => {
+    const page = await request<Page<Merchant>>(
+      `/api/v1/radar/merchants?page=1&size=50&keyword=${encodeURIComponent(keyword)}`,
+    )
+    return { ...page, list: page.list || [] }
+  },
+  getMerchant: (sellerId: string) =>
+    request<{ merchant: Merchant; events: MerchantEvent[] }>(
+      `/api/v1/radar/merchants/${encodeURIComponent(sellerId)}`,
+    ),
+  listMerchantListings: async (sellerId: string) => {
+    const page = await request<Page<Listing>>(
+      `/api/v1/radar/merchants/${encodeURIComponent(sellerId)}/listings?page=1&size=40`,
+    )
+    return { ...page, list: (page.list || []).map(normalizeListing) }
+  },
   listWatches: async () => {
     const page = await request<Page<Watch>>('/api/v1/radar/watches?page=1&size=50')
     return { ...page, list: (page.list || []).map(normalizeWatch) }
@@ -201,7 +291,11 @@ export const api = {
     const started = Date.now()
     let last = await api.getScan(id)
     opts?.onUpdate?.(last)
-    while (last.status === 'pending' || last.status === 'running' || last.status === 'enriching') {
+    while (
+      last.status === 'pending' ||
+      last.status === 'running' ||
+      last.status === 'enriching'
+    ) {
       if (Date.now() - started > timeout) {
         throw new Error('扫描超时：后台任务仍在进行，可稍后在概览查看扫描记录')
       }

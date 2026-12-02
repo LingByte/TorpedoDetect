@@ -8,6 +8,7 @@ import WatchesPage from '@/pages/WatchesPage'
 import ListingsPage from '@/pages/ListingsPage'
 import ReportPage from '@/pages/ReportPage'
 import SessionPage from '@/pages/SessionPage'
+import MerchantsPage from '@/pages/MerchantsPage'
 
 const COLLAPSE_KEY = 'torpedo.sidebar.collapsed'
 
@@ -66,6 +67,7 @@ export default function App() {
               <Route path="/watches" element={<WatchesPage />} />
               <Route path="/listings" element={<ListingsPage />} />
               <Route path="/report" element={<ReportPage />} />
+              <Route path="/merchants" element={<MerchantsPage />} />
               <Route path="/session" element={<SessionPage />} />
             </Routes>
           </AnimatePresence>

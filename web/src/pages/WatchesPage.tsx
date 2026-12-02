@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { api, type Watch } from '@/lib/api'
 import { Badge } from '@/components/ui/badge'
@@ -10,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { PageFade, Rise, Stagger } from '@/components/motion/page'
 
 export default function WatchesPage() {
+  const navigate = useNavigate()
   const [watches, setWatches] = useState<Watch[]>([])
   const [name, setName] = useState('')
   const [keyword, setKeyword] = useState('')
@@ -48,6 +50,23 @@ export default function WatchesPage() {
     setBusy(`scan-${id}`)
     setMsg('已提交扫描任务…')
     try {
+      const sess = await api.session().catch(() => null)
+      if (sess && !sess.loggedIn) {
+        const tip = '尚未登录闲鱼，请先到「会话」页扫码登录后再扫描'
+        setMsg(tip)
+        toast.error(tip, {
+          action: { label: '去登录', onClick: () => navigate('/session') },
+        })
+        navigate('/session')
+        return
+      }
+      if (sess?.inCooldown) {
+        const tip = '闲鱼触发风控（访问过于频繁），请稍后再试'
+        setMsg(tip)
+        toast.error(tip)
+        return
+      }
+
       const started = await api.scanWatch(id)
       toast.message('扫描任务已启动（列表与详情分阶段异步执行）')
       const run = await api.waitScan(started.id, {
@@ -59,16 +78,35 @@ export default function WatchesPage() {
         },
       })
       if (run.status === 'failed') {
-        setMsg(run.errorMessage || '扫描失败')
-        toast.error(run.errorMessage || '扫描失败')
+        const tip = run.errorMessage || '扫描失败'
+        setMsg(tip)
+        toast.error(tip, {
+          action:
+            tip.includes('会话') || tip.includes('登录')
+              ? { label: '去登录', onClick: () => navigate('/session') }
+              : undefined,
+        })
+      } else if (run.status === 'partial') {
+        const tip = run.errorMessage || '列表已入库，详情未完全补全'
+        setMsg(tip)
+        toast.message(`部分成功 · 抓取 ${run.fetched}`, { description: tip })
       } else {
         setMsg(`扫描完成：抓取 ${run.fetched}，新增 ${run.createdCount}${run.errorMessage ? `（${run.errorMessage}）` : ''}`)
         toast.success(`扫描完成 · 新增 ${run.createdCount}`)
       }
       await reload()
     } catch (e) {
-      setMsg((e as Error).message)
-      toast.error((e as Error).message)
+      const tip = (e as Error).message || '扫描失败'
+      setMsg(tip)
+      toast.error(tip, {
+        action:
+          tip.includes('会话') || tip.includes('登录')
+            ? { label: '去登录', onClick: () => navigate('/session') }
+            : undefined,
+      })
+      if (tip.includes('会话') || tip.includes('登录')) {
+        navigate('/session')
+      }
     } finally {
       setBusy(null)
     }

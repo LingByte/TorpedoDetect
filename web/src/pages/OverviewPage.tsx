@@ -128,6 +128,7 @@ export default function OverviewPage() {
                   <TableHead>状态</TableHead>
                   <TableHead>抓取</TableHead>
                   <TableHead>新增</TableHead>
+                  <TableHead>说明</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -141,9 +142,11 @@ export default function OverviewPage() {
                             ? 'default'
                             : s.status === 'failed'
                               ? 'danger'
-                              : s.status === 'enriching' || s.status === 'running'
+                              : s.status === 'partial'
                                 ? 'amber'
-                                : 'muted'
+                                : s.status === 'enriching' || s.status === 'running'
+                                  ? 'amber'
+                                  : 'muted'
                         }
                       >
                         {s.status === 'enriching'
@@ -152,16 +155,29 @@ export default function OverviewPage() {
                             ? '拉列表'
                             : s.status === 'pending'
                               ? '排队'
-                              : s.status}
+                              : s.status === 'failed'
+                                ? '失败'
+                                : s.status === 'partial'
+                                  ? '部分成功'
+                                  : s.status === 'success'
+                                    ? '成功'
+                                    : s.status}
                       </Badge>
                     </TableCell>
                     <TableCell className="font-mono text-mist">{s.fetched}</TableCell>
                     <TableCell className="font-mono text-mist">{s.createdCount}</TableCell>
+                    <TableCell className="max-w-[280px] text-sm text-mist">
+                      {s.status === 'failed' || s.errorMessage ? (
+                        <span title={s.errorMessage || ''}>{s.errorMessage || '—'}</span>
+                      ) : (
+                        '—'
+                      )}
+                    </TableCell>
                   </TableRow>
                 ))}
                 {scans.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={4} className="py-8 text-center text-mist">
+                    <TableCell colSpan={5} className="py-8 text-center text-mist">
                       还没有扫描记录
                     </TableCell>
                   </TableRow>
