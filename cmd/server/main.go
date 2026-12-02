@@ -15,6 +15,8 @@ import (
 	"github.com/LingByte/TorpedoDetect/internal/listeners"
 	localmw "github.com/LingByte/TorpedoDetect/internal/middlewares"
 	"github.com/LingByte/TorpedoDetect/internal/models"
+	"github.com/LingByte/TorpedoDetect/internal/radar"
+	"github.com/LingByte/TorpedoDetect/internal/radar/goofish"
 	pkgcache "github.com/LingByte/TorpedoDetect/pkg/cache"
 	pkglock "github.com/LingByte/TorpedoDetect/pkg/lock"
 	pkgretry "github.com/LingByte/TorpedoDetect/pkg/retry"
@@ -107,9 +109,27 @@ func main() {
 		}
 		// dev/test: AutoMigrate; prod: manual SQL migrations
 		if cfg.App.Environment == "dev" || cfg.App.Environment == "test" {
-			appOpts = append(appOpts, bootstrap.WithAutoMigrate(db, &models.User{}))
+			appOpts = append(appOpts, bootstrap.WithAutoMigrate(db,
+				&models.User{},
+				&models.Watch{},
+				&models.Listing{},
+				&models.ListingSnapshot{},
+				&models.ScanRun{},
+			))
 		}
 	}
+
+	callInterval, _ := time.ParseDuration(cfg.Radar.CallInterval)
+	collector, gfSession, err := radar.BuildCollector(radar.CollectorOptions{
+		ProfileDir:   cfg.Radar.ProfileDir,
+		Headless:     cfg.Radar.Headless,
+		CallInterval: callInterval,
+	})
+	if err != nil {
+		logger.Lg.Error("failed to init goofish collector", zap.Error(err))
+		os.Exit(1)
+	}
+	radarSvc := radar.NewService(db, collector)
 
 	// Initialize object storage (pkg/storage, default local backend)
 	if err = pkgstorage.Init(
@@ -143,7 +163,12 @@ func main() {
 	recoveryTimeout, _ := time.ParseDuration(cfg.CircuitBreaker.RecoveryTimeout)
 	middleware.InitTimeoutCircuitManager(
 		middleware.TimeoutConfig{
-			DefaultTimeout:   30 * time.Second,
+			DefaultTimeout: 30 * time.Second,
+			EndpointTimeouts: map[string]time.Duration{
+				"/api/v1/radar/watches/":     3 * time.Minute, // scan under /watches/:id/scan
+				"/api/v1/radar/session/login": 20 * time.Second,
+				"/api/v1/radar/session":       45 * time.Second,
+			},
 			FallbackResponse: map[string]interface{}{"error": "service_unavailable", "message": "service temporarily unavailable"},
 		},
 		middleware.CircuitBreakerConfig{
@@ -181,14 +206,21 @@ func main() {
 
 	// Register HTTP server as a lifecycle component
 	app.Register("http-server", &httpServerComponent{
-		info: info,
-		cfg:  cfg,
-		db:   db,
-		jwtAuth: jwtAuth,
+		info:        info,
+		cfg:         cfg,
+		db:          db,
+		radar:       radarSvc,
+		goofish:     gfSession,
+		jwtAuth:     jwtAuth,
 		i18nManager: i18nManager,
 	})
 	// Register cache as a lifecycle component (graceful shutdown)
 	app.Register("cache", &cacheComponent{})
+	// Periodic due-watch scanner
+	app.Register("radar-scheduler", &radarSchedulerComponent{radar: radarSvc, every: 30 * time.Second})
+	if gfSession != nil {
+		app.Register("goofish-session", &goofishSessionComponent{session: gfSession})
+	}
 
 	// Start (blocks until a shutdown signal is received)
 	if err := app.Run(); err != nil {
@@ -200,12 +232,34 @@ func main() {
 // HTTP server lifecycle component
 
 type httpServerComponent struct {
-	info   *handlers.AppInfo
-	cfg    *configs.Config
-	db     *gorm.DB
-	server *http.Server
-	jwtAuth *jwtutil.Auth
+	info        *handlers.AppInfo
+	cfg         *configs.Config
+	db          *gorm.DB
+	radar       *radar.Service
+	goofish     *goofish.Session
+	server      *http.Server
+	jwtAuth     *jwtutil.Auth
 	i18nManager *i18n.Manager
+}
+
+type goofishSessionComponent struct {
+	session *goofish.Session
+}
+
+func (c *goofishSessionComponent) Start(ctx context.Context) error { return nil }
+func (c *goofishSessionComponent) Stop(ctx context.Context) error {
+	if c.session == nil {
+		return nil
+	}
+	return c.session.Close()
+}
+func (c *goofishSessionComponent) IsRunning() bool { return c.session != nil }
+
+type radarSchedulerComponent struct {
+	radar  *radar.Service
+	every  time.Duration
+	stopCh chan struct{}
+	doneCh chan struct{}
 }
 
 // cacheComponent wraps the cache as a bootstrap lifecycle component.
@@ -235,8 +289,8 @@ func (c *httpServerComponent) Start(ctx context.Context) error {
 	r.Use(i18ngin.Middleware(c.i18nManager))
 	r.Use(localmw.RateLimit(c.cfg.RateLimit))
 	r.Use(middleware.CircuitBreakerMiddleware())
-	// JWT auth middleware (public paths are automatically skipped)
-	if c.jwtAuth != nil {
+	// JWT auth middleware (only when enabled; public paths are skipped)
+	if c.cfg.JWT.Enabled && c.jwtAuth != nil {
 		r.Use(jwtingin.Middleware(c.jwtAuth, jwtingin.WithPublicPaths(
 			"/health", "/live", "/ready", "/api/v1/version",
 			"/api/v1/auth/login", "/api/v1/auth/refresh",
@@ -256,7 +310,7 @@ func (c *httpServerComponent) Start(ctx context.Context) error {
 	})
 
 	// Create handlers and register routes (humax.Group: Gin + OpenAPI docs)
-	h := handlers.New(c.cfg, *c.info, c.db)
+	h := handlers.New(c.cfg, *c.info, c.db, c.radar, c.goofish)
 	h.Register(r, api)
 
 	c.server = &http.Server{
@@ -286,4 +340,53 @@ func (c *httpServerComponent) Stop(ctx context.Context) error {
 
 func (c *httpServerComponent) IsRunning() bool {
 	return c.server != nil
+}
+
+func (c *radarSchedulerComponent) Start(ctx context.Context) error {
+	if c.radar == nil {
+		return nil
+	}
+	if c.every <= 0 {
+		c.every = 30 * time.Second
+	}
+	c.stopCh = make(chan struct{})
+	c.doneCh = make(chan struct{})
+	go func() {
+		defer close(c.doneCh)
+		ticker := time.NewTicker(c.every)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-c.stopCh:
+				return
+			case <-ticker.C:
+				n, err := c.radar.ScanDueWatches(context.Background(), 3)
+				if err != nil {
+					logger.Lg.Warn("radar due scan failed", zap.Error(err))
+					continue
+				}
+				if n > 0 {
+					logger.Lg.Info("radar due scans completed", zap.Int("count", n))
+				}
+			}
+		}
+	}()
+	logger.Lg.Info("radar scheduler started", zap.Duration("every", c.every))
+	return nil
+}
+
+func (c *radarSchedulerComponent) Stop(ctx context.Context) error {
+	if c.stopCh == nil {
+		return nil
+	}
+	close(c.stopCh)
+	select {
+	case <-c.doneCh:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func (c *radarSchedulerComponent) IsRunning() bool {
+	return c.stopCh != nil
 }

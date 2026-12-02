@@ -63,11 +63,7 @@ func (h *Handlers) ListUsers(c *gin.Context) {
 	page, size := req.Normalize()
 
 	if h.db == nil {
-		users := []types.UserResponse{
-			{ID: 1, Username: "alice", Email: "alice@example.com", Role: "user", Status: 1, CreatedAt: time.Now()},
-			{ID: 2, Username: "bob", Email: "bob@example.com", Role: "user", Status: 1, CreatedAt: time.Now()},
-		}
-		respgin.Success(c, response.NewPage(users, int64(len(users)), page, size))
+		respgin.Success(c, response.NewPage([]types.UserResponse{}, 0, page, size))
 		return
 	}
 
@@ -97,12 +93,17 @@ func (h *Handlers) GetUser(c *gin.Context) {
 		return
 	}
 
+	id, err := req.ID()
+	if err != nil {
+		respgin.FailWithCode(c, response.CodeBadRequest, err.Error(), nil)
+		return
+	}
 	if h.db == nil {
 		respgin.WriteError(c, response.Err(response.CodeNotFound))
 		return
 	}
 
-	user, err := models.User{}.FindByID(h.db.WithContext(c.Request.Context()), req.ID)
+	user, err := models.User{}.FindByID(h.db.WithContext(c.Request.Context()), id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			respgin.WriteError(c, response.Err(response.CodeNotFound))
@@ -254,12 +255,17 @@ func (h *Handlers) UpdateUser(c *gin.Context) {
 		return
 	}
 
+	id, err := idReq.ID()
+	if err != nil {
+		respgin.FailWithCode(c, response.CodeBadRequest, err.Error(), nil)
+		return
+	}
 	if h.db == nil {
 		respgin.WriteError(c, response.Err(response.CodeNotFound))
 		return
 	}
 
-	user, err := models.User{}.FindByID(h.db.WithContext(c.Request.Context()), idReq.ID)
+	user, err := models.User{}.FindByID(h.db.WithContext(c.Request.Context()), id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			respgin.WriteError(c, response.Err(response.CodeNotFound))
@@ -317,12 +323,17 @@ func (h *Handlers) ChangePassword(c *gin.Context) {
 		return
 	}
 
+	id, err := idReq.ID()
+	if err != nil {
+		respgin.FailWithCode(c, response.CodeBadRequest, err.Error(), nil)
+		return
+	}
 	if h.db == nil {
 		respgin.WriteError(c, response.Err(response.CodeServiceUnavail))
 		return
 	}
 
-	user, err := models.User{}.FindByID(h.db.WithContext(c.Request.Context()), idReq.ID)
+	user, err := models.User{}.FindByID(h.db.WithContext(c.Request.Context()), id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			respgin.WriteError(c, response.Err(response.CodeNotFound))
@@ -361,12 +372,17 @@ func (h *Handlers) DeleteUser(c *gin.Context) {
 		return
 	}
 
+	id, err := req.ID()
+	if err != nil {
+		respgin.FailWithCode(c, response.CodeBadRequest, err.Error(), nil)
+		return
+	}
 	if h.db == nil {
 		respgin.WriteError(c, response.Err(response.CodeNotFound))
 		return
 	}
 
-	if err := (models.User{}).DeleteByID(h.db.WithContext(c.Request.Context()), req.ID); err != nil {
+	if err := (models.User{}).DeleteByID(h.db.WithContext(c.Request.Context()), id); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			respgin.WriteError(c, response.Err(response.CodeNotFound))
 			return
@@ -374,7 +390,7 @@ func (h *Handlers) DeleteUser(c *gin.Context) {
 		respgin.WriteError(c, response.Err(response.CodeInternal))
 		return
 	}
-	common.Sig().Emit(constants.EventUserDeleted, h, req.ID)
+	common.Sig().Emit(constants.EventUserDeleted, h, id)
 	respgin.NoContent(c)
 }
 

@@ -6,8 +6,10 @@ import (
 	"time"
 
 	"github.com/LingByte/TorpedoDetect/internal/configs"
-	"github.com/LingByte/TorpedoDetect/pkg/common/jwtutil"
+	"github.com/LingByte/TorpedoDetect/internal/radar"
+	"github.com/LingByte/TorpedoDetect/internal/radar/goofish"
 	"github.com/LingByte/TorpedoDetect/pkg/apidocs/humax"
+	"github.com/LingByte/TorpedoDetect/pkg/common/jwtutil"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -28,18 +30,22 @@ type Handlers struct {
 	cfg       *configs.Config
 	info      AppInfo
 	db        *gorm.DB
+	radar     *radar.Service
+	goofish   *goofish.Session
 	startTime time.Time
-	jwtAuth *jwtutil.Auth
+	jwtAuth   *jwtutil.Auth
 }
 
 // New creates a new Handlers instance.
-func New(cfg *configs.Config, info AppInfo, db *gorm.DB) *Handlers {
+func New(cfg *configs.Config, info AppInfo, db *gorm.DB, radarSvc *radar.Service, gf *goofish.Session) *Handlers {
 	return &Handlers{
 		cfg:       cfg,
 		info:      info,
 		db:        db,
+		radar:     radarSvc,
+		goofish:   gf,
 		startTime: time.Now(),
-		jwtAuth: info.JWTAuth,
+		jwtAuth:   info.JWTAuth,
 	}
 }
 
@@ -55,6 +61,31 @@ func (h *Handlers) registerRoutes(r *humax.Group) {
 	h.registerAuthRoutes(r)
 	h.registerUserRoutes(r)
 	h.registerFileRoutes(r)
+	h.registerRadarRoutes(r)
+}
+
+// registerRadarRoutes registers Xianyu radar endpoints.
+func (h *Handlers) registerRadarRoutes(r *humax.Group) {
+	radarGroup := r.Group("/api/v1/radar")
+	{
+		radarGroup.GET("/status", h.RadarStatus)
+		radarGroup.GET("/report", h.MarketReport)
+		radarGroup.GET("/session", h.GetGoofishSession)
+		radarGroup.POST("/session/login", h.LoginGoofishSession)
+		radarGroup.DELETE("/session", h.ClearGoofishSession)
+
+		radarGroup.GET("/watches", h.ListWatches)
+		radarGroup.POST("/watches", h.CreateWatch)
+		radarGroup.GET("/watches/:id", h.GetWatch)
+		radarGroup.PUT("/watches/:id", h.UpdateWatch)
+		radarGroup.DELETE("/watches/:id", h.DeleteWatch)
+		radarGroup.POST("/watches/:id/scan", h.ScanWatch)
+
+		radarGroup.GET("/listings", h.ListListings)
+		radarGroup.GET("/listings/:id", h.GetListing)
+
+		radarGroup.GET("/scans", h.ListScans)
+	}
 }
 
 // registerSystemRoutes registers public system endpoints (health, version).

@@ -11,6 +11,8 @@
 package types
 
 import (
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/LingByte/TorpedoDetect/internal/models"
@@ -39,9 +41,18 @@ func (r *PageRequest) Normalize() (int, int) {
 
 // ID parameter
 
-// IDRequest extracts an ID from the URL path.
+// IDRequest extracts an ID from the URL path as a string (snowflake-safe).
 type IDRequest struct {
-	ID uint `json:"id" uri:"id" example:"1" validate:"required"`
+	IDStr string `json:"id" uri:"id" example:"1" binding:"required" validate:"required"`
+}
+
+// ID parses the path id as uint (snowflake).
+func (r IDRequest) ID() (uint, error) {
+	v, err := strconv.ParseUint(r.IDStr, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid id: %s", r.IDStr)
+	}
+	return uint(v), nil
 }
 
 // User DTOs
@@ -91,7 +102,7 @@ type UserListRequest struct {
 
 // UserResponse is the public user representation (no password).
 type UserResponse struct {
-	ID          uint      `json:"id"`
+	ID          string    `json:"id"`
 	Username    string    `json:"username"`
 	Email       string    `json:"email"`
 	Phone       string    `json:"phone,omitempty"`
@@ -106,7 +117,7 @@ type UserResponse struct {
 // ToUserResponse converts a models.User to a UserResponse (strips password).
 func ToUserResponse(u *models.User) UserResponse {
 	return UserResponse{
-		ID:          u.ID,
+		ID:          fmt.Sprintf("%d", u.ID),
 		Username:    u.Username,
 		Email:       u.Email,
 		Phone:       u.Phone,

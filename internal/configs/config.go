@@ -33,7 +33,15 @@ type Config struct {
 	Lock           LockConfig           `yaml:"lock"`
 	Retry          RetryConfig          `yaml:"retry"`
 	Fallback       FallbackConfig       `yaml:"fallback"`
+	Radar          RadarConfig          `yaml:"radar"`
 	App            AppConfig            `yaml:"app"`
+}
+
+// RadarConfig configures Xianyu/Goofish radar collection.
+type RadarConfig struct {
+	ProfileDir   string `yaml:"profileDir"`   // browser profile for goofish
+	Headless     bool   `yaml:"headless"`     // headless browser for scans
+	CallInterval string `yaml:"callInterval"` // min interval between mtop calls
 }
 
 type ServerConfig struct {
@@ -253,6 +261,11 @@ func Default() *Config {
 			Enabled:        true,
 			DefaultMessage: "service temporarily unavailable",
 			StatusCode:     503,
+		},
+		Radar: RadarConfig{
+			ProfileDir:   "data/goofish-profile",
+			Headless:     true,
+			CallInterval: "400ms",
 		},
 		App: AppConfig{
 			Name:        "TorpedoDetect",

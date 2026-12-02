@@ -3,13 +3,13 @@
 
 server:
   port: 7070
-  readTimeout: 15s
-  writeTimeout: 15s
+  readTimeout: 30s
+  writeTimeout: 240s
   idleTimeout: 60s
 
 database:
   driver: sqlite          # mysql | postgres | sqlite
-  dsn: ""                 # empty = no database; SQLite example: data/app.db
+  dsn: data/app.db        # SQLite file; empty = no database
   # dsn: root:password@tcp(127.0.0.1:3306)/TorpedoDetect?charset=utf8mb4&parseTime=True  # MySQL
   # dsn: host=localhost user=postgres password=secret dbname=TorpedoDetect port=5432 sslmode=disable  # PostgreSQL
   maxOpenConns: 25
@@ -122,6 +122,12 @@ fallback:
   enabled: true            # enable fallback
   defaultMessage: "service temporarily unavailable"
   statusCode: 503          # fallback HTTP status code
+
+# Xianyu / Goofish radar collector (production only)
+radar:
+  profileDir: data/goofish-profile
+  headless: true                  # scans run headless; login opens a visible window
+  callInterval: 400ms             # min gap between mtop calls
 
 app:
   name: TorpedoDetect
