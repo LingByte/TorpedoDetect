@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "IBM Plex Sans", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk", "IBM Plex Sans", "Noto Sans SC", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  --color-ink: #07141f;
+  --color-panel: #0c1d2b;
+  --color-panel-2: #102636;
+  --color-line: #1d3a4d;
+  --color-foam: #d7ebe7;
+  --color-mist: #8fb3b0;
+  --color-radar: #2dd4bf;
+  --color-amber: #f0b429;
+  --color-danger: #ff6b6b;
+}
+
+@layer base {
+  * {
+    border-color: var(--color-line);
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  body {
+    margin: 0;
+    color: var(--color-foam);
+    font-family: var(--font-sans);
+    background:
+      radial-gradient(1200px 600px at 10% -10%, rgba(45, 212, 191, 0.16), transparent 55%),
+      radial-gradient(900px 500px at 90% 0%, rgba(240, 180, 41, 0.1), transparent 50%),
+      linear-gradient(160deg, #051018 0%, #0a1a27 45%, #07141f 100%);
+    background-attachment: fixed;
+  }
+
+  ::selection {
+    background: rgba(45, 212, 191, 0.35);
+  }
+}
+
+@layer utilities {
+  .radar-grid {
+    background-image:
+      linear-gradient(rgba(45, 212, 191, 0.06) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(45, 212, 191, 0.06) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+
+  .glow-radar {
+    box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.25), 0 0 24px rgba(45, 212, 191, 0.12);
+  }
+}
