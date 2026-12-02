@@ -16,6 +16,7 @@ const (
 	ScanStatusRunning   = "running"   // fetching search list
 	ScanStatusEnriching = "enriching" // async detail fill
 	ScanStatusSuccess   = "success"
+	ScanStatusPartial   = "partial" // list ok but detail enrich incomplete / blocked
 	ScanStatusFailed    = "failed"
 )
 
