@@ -8,17 +8,27 @@ LDFLAGS := -X main.Version=$(VERSION) -X main.BuildTime=$(BUILD_TIME) -X main.Gi
 
 .DEFAULT_GOAL := help
 
-.PHONY: all build run dev debug test test-race test-cover coverage-badge benchmark vet lint fmt fmt-check tidy vuln clean docker-build docker-up docker-down dev-deps seed migrate migrate-down migrate-status release release-patch release-minor release-major help
+.PHONY: all build build-web run web-dev dev debug test test-race test-cover coverage-badge benchmark vet lint fmt fmt-check tidy vuln clean docker-build docker-up docker-down dev-deps seed migrate migrate-down migrate-status release release-patch release-minor release-major help
 
 all: build
 
-## build: 编译项目
-build:
-	go build -ldflags "$(LDFLAGS)" -o bin/$(APP) ./cmd/...
+## build-web: 构建前端到 web/dist（供 go:embed）
+build-web:
+	@command -v bun >/dev/null 2>&1 || { echo "请先安装 bun"; exit 1; }
+	cd web && bun install --frozen-lockfile 2>/dev/null || bun install
+	cd web && bun run build
 
-## run: 本地运行
+## build: 先构建前端再编译一体化二进制
+build: build-web
+	go build -ldflags "$(LDFLAGS)" -o bin/$(APP) ./cmd/server
+
+## run: 本地运行（使用当前 web/dist）
 run:
-	go run -ldflags "$(LDFLAGS)" ./cmd/...
+	go run -ldflags "$(LDFLAGS)" ./cmd/server
+
+## web-dev: 仅前端 Vite 热更（代理 /api → :7070）
+web-dev:
+	cd web && bun run dev
 
 ## dev: 热重载运行（需要 air: go install github.com/air-verse/air@latest）
 dev:
