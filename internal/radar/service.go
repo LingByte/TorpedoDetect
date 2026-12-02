@@ -5,56 +5,78 @@ package radar
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/LingByte/TorpedoDetect/internal/constants"
 	"github.com/LingByte/TorpedoDetect/internal/models"
+	"github.com/LingByte/TorpedoDetect/internal/radar/goofish"
 	"github.com/LingByte/TorpedoDetect/pkg/common/eventbus"
 	"github.com/LingByte/TorpedoDetect/pkg/common/logger"
+	pkgstorage "github.com/LingByte/TorpedoDetect/pkg/storage"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
 const defaultBandStep = 100.0
 
-// ServiceOptions configures the scan worker pool.
+// ServiceOptions configures the scan worker pool and media mirroring.
 type ServiceOptions struct {
-	Workers   int // concurrent scan workers (default 1; single browser profile)
-	QueueSize int // buffered job queue (default 32)
+	Workers      int  // concurrent scan workers (capped by session pool)
+	QueueSize    int  // hard queue capacity (default 32)
+	MaxEnrich    int  // max detail enrich per scan
+	MirrorImages bool // re-host listing images into object storage
 }
 
 // Service orchestrates watch scanning and market reports.
 type Service struct {
-	db        *gorm.DB
-	collector Collector
-	events    eventbus.Bus
-	pool      *WorkerPool
+	db           *gorm.DB
+	sessions     *goofish.Pool
+	events       eventbus.Bus
+	pool         *WorkerPool
+	maxEnrich    int
+	mirrorImages bool
 
 	mu       sync.Mutex
 	inflight map[uint]struct{} // watchID queued or running
 }
 
-// NewService creates a radar service. collector must be non-nil (Goofish).
+// NewService creates a radar service. sessions pool must be non-nil.
 // Call Start() after construction so the worker pool accepts jobs.
-func NewService(db *gorm.DB, collector Collector, events eventbus.Bus, opts ...ServiceOptions) *Service {
+func NewService(db *gorm.DB, sessions *goofish.Pool, events eventbus.Bus, opts ...ServiceOptions) *Service {
 	opt := ServiceOptions{}
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
+	workers := opt.Workers
+	if sessions != nil {
+		if n := sessions.CountEnabled(); n > 0 && workers > n {
+			workers = n
+		}
+	}
+	if opt.MaxEnrich <= 0 {
+		opt.MaxEnrich = 30
+	}
 	s := &Service{
-		db:        db,
-		collector: collector,
-		events:    events,
-		inflight:  make(map[uint]struct{}),
+		db:           db,
+		sessions:     sessions,
+		events:       events,
+		maxEnrich:    opt.MaxEnrich,
+		mirrorImages: opt.MirrorImages,
+		inflight:     make(map[uint]struct{}),
 	}
 	s.pool = newWorkerPool(PoolOptions{
-		Workers:   opt.Workers,
+		Workers:   workers,
 		QueueSize: opt.QueueSize,
 	}, s.executeJob)
 	return s
 }
+
+// SessionPool exposes the Goofish session pool for handlers.
+func (s *Service) SessionPool() *goofish.Pool { return s.sessions }
 
 // Start launches the scan worker pool.
 func (s *Service) Start() {
@@ -88,12 +110,7 @@ func (s *Service) publish(ctx context.Context, name string, payload map[string]a
 }
 
 // CollectorName returns the active collector backend.
-func (s *Service) CollectorName() string {
-	if s.collector == nil {
-		return "none"
-	}
-	return s.collector.Name()
-}
+func (s *Service) CollectorName() string { return "goofish" }
 
 // StartWatchScan enqueues a scan job onto the worker pool and returns pending ScanRun.
 func (s *Service) StartWatchScan(ctx context.Context, watchID uint) (*models.ScanRun, error) {
@@ -102,6 +119,16 @@ func (s *Service) StartWatchScan(ctx context.Context, watchID uint) (*models.Sca
 	}
 	if s.pool == nil {
 		return nil, fmt.Errorf("scan worker pool not configured")
+	}
+	if s.sessions == nil {
+		return nil, goofish.ErrNotLoggedIn
+	}
+	if !s.sessions.HasAvailable() {
+		if lease, err := s.sessions.Acquire(ctx); err != nil {
+			return nil, err
+		} else {
+			lease.Release()
+		}
 	}
 	watch, err := models.Watch{}.FindByID(s.db.WithContext(ctx), watchID)
 	if err != nil {
@@ -127,11 +154,16 @@ func (s *Service) StartWatchScan(ctx context.Context, watchID uint) (*models.Sca
 		s.clearInflight(watchID)
 		return nil, err
 	}
+	// Push next due time immediately so the scheduler does not re-enqueue while running.
+	s.bumpWatchSchedule(ctx, watch, now)
 
 	if err := s.pool.Submit(scanJob{runID: run.ID, watchID: watch.ID}); err != nil {
 		finished := time.Now()
 		run.Status = models.ScanStatusFailed
-		run.ErrorMessage = err.Error()
+		run.ErrorMessage = goofish.UserMessage(err)
+		if errors.Is(err, ErrPoolFull) {
+			run.ErrorMessage = ErrPoolFull.Error()
+		}
 		run.FinishedAt = &finished
 		_ = s.db.WithContext(ctx).Save(run).Error
 		s.clearInflight(watchID)
@@ -152,6 +184,14 @@ func (s *Service) StartWatchScan(ctx context.Context, watchID uint) (*models.Sca
 // executeJob is the pool handler: clear inflight after the watch job finishes.
 func (s *Service) executeJob(ctx context.Context, job scanJob) {
 	defer s.clearInflight(job.watchID)
+	defer func() {
+		if r := recover(); r != nil {
+			var run models.ScanRun
+			if err := s.db.WithContext(ctx).First(&run, job.runID).Error; err == nil {
+				s.failRun(ctx, &run, nil, fmt.Errorf("%w: panic: %v", goofish.ErrBrowser, r))
+			}
+		}
+	}()
 	s.runWatchJob(ctx, job.runID)
 }
 
@@ -175,7 +215,7 @@ func (s *Service) RunWatch(ctx context.Context, watchID uint) (*models.ScanRun, 
 			return run, err
 		}
 		switch cur.Status {
-		case models.ScanStatusSuccess, models.ScanStatusFailed:
+		case models.ScanStatusSuccess, models.ScanStatusPartial, models.ScanStatusFailed:
 			return &cur, nil
 		}
 		select {
@@ -199,16 +239,26 @@ func (s *Service) runWatchJob(ctx context.Context, runID uint) {
 		return
 	}
 
+	lease, err := s.sessions.Acquire(ctx)
+	if err != nil {
+		s.failRun(ctx, &run, watch, err)
+		return
+	}
+	defer lease.Release()
+
+	col := goofish.NewCollector(lease.Session)
+	col.MaxEnrich = s.maxEnrich
+
 	now := time.Now()
 	run.Status = models.ScanStatusRunning
 	run.StartedAt = &now
 	_ = s.db.WithContext(ctx).Save(&run).Error
 	s.publish(ctx, constants.EventRadarScanStarted, map[string]any{
-		"runId": run.ID, "watchId": watch.ID, "keyword": watch.Keyword,
+		"runId": run.ID, "watchId": watch.ID, "keyword": watch.Keyword, "sessionId": lease.ID,
 	})
 
 	// Phase 1: search list only (fast).
-	items, err := s.collector.Search(ctx, SearchQuery{
+	items, err := col.Search(ctx, SearchQuery{
 		Keyword:  watch.Keyword,
 		Pages:    watch.Pages,
 		MinPrice: watch.MinPrice,
@@ -232,42 +282,63 @@ func (s *Service) runWatchJob(ctx context.Context, runID uint) {
 		"runId": run.ID, "watchId": watch.ID, "count": len(items),
 	})
 
-	// Phase 2: detail enrich (slow, separate API calls).
+	// Phase 2: detail enrich — persist each item as it arrives so UI sees 正文 early.
 	enrichCtx, enrichCancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer enrichCancel()
-	if err := s.collector.EnrichDetails(enrichCtx, items); err != nil {
-		logger.Lg.Warn("detail enrich phase failed (list already saved)",
-			zap.Uint("runId", run.ID), zap.Error(err))
-		// List data is still useful — mark success with note rather than hard-fail.
-		finished := time.Now()
-		run.Status = models.ScanStatusSuccess
-		run.ErrorMessage = "列表已入库；详情补全未完成：" + err.Error()
-		run.FinishedAt = &finished
-		_ = s.db.WithContext(ctx).Save(&run).Error
-		s.bumpWatchSchedule(ctx, watch, finished)
-		s.publish(ctx, constants.EventRadarScanFinished, map[string]any{
-			"runId": run.ID, "watchId": watch.ID, "created": created, "updated": updated, "enrichPartial": true,
-		})
-		return
-	}
-	_, _ = s.persistItems(ctx, watch.Keyword, &run, items)
-
+	enriched := 0
+	err = col.EnrichDetails(enrichCtx, items, func(it CollectedItem, index, total int, ok bool) {
+		if !ok {
+			return
+		}
+		enriched++
+		_, _ = s.persistItems(ctx, watch.Keyword, &run, []CollectedItem{it})
+		if logger.Lg != nil {
+			logger.Lg.Info("radar detail persisted",
+				zap.Uint("runId", run.ID),
+				zap.String("itemId", it.ItemID),
+				zap.Int("index", index+1),
+				zap.Int("total", total),
+				zap.Int("descLen", len([]rune(it.Description))),
+				zap.Int("want", it.WantCount),
+			)
+		}
+	})
 	finished := time.Now()
-	run.Status = models.ScanStatusSuccess
-	run.ErrorMessage = ""
+	partial := err != nil || (len(items) > 0 && enriched == 0)
+	if partial {
+		run.Status = models.ScanStatusPartial
+		if err != nil {
+			run.ErrorMessage = fmt.Sprintf("列表已入库；详情补全未完成（已写入 %d 条）：%s", enriched, goofish.UserMessage(err))
+		} else {
+			run.ErrorMessage = "列表已入库；详情接口未写入任何正文（可能风控或 tab 超时）"
+		}
+		logger.Lg.Warn("detail enrich partial",
+			zap.Uint("runId", run.ID), zap.Error(err), zap.Int("enriched", enriched))
+	} else {
+		run.Status = models.ScanStatusSuccess
+		run.ErrorMessage = ""
+	}
 	run.FinishedAt = &finished
 	_ = s.db.WithContext(ctx).Save(&run).Error
 	s.bumpWatchSchedule(ctx, watch, finished)
 	s.publish(ctx, constants.EventRadarScanFinished, map[string]any{
 		"runId": run.ID, "watchId": watch.ID, "created": created, "updated": updated,
+		"enriched": enriched, "partial": partial,
 	})
 }
 
 func (s *Service) persistItems(ctx context.Context, keyword string, run *models.ScanRun, items []CollectedItem) (created, updated int) {
 	for _, it := range items {
+		cover := it.ImageURL
+		gallery := it.ImageURLs
+		if s.mirrorImages {
+			cover, gallery = pkgstorage.MirrorListingImages(ctx, it.ItemID, cover, gallery)
+			it.ImageURL = cover
+			it.ImageURLs = gallery
+		}
 		imageURLs := ""
-		if len(it.ImageURLs) > 0 {
-			if b, err := json.Marshal(it.ImageURLs); err == nil {
+		if len(gallery) > 0 {
+			if b, err := json.Marshal(gallery); err == nil {
 				imageURLs = string(b)
 			}
 		}
@@ -283,7 +354,7 @@ func (s *Service) persistItems(ctx context.Context, keyword string, run *models.
 			Location:        it.Location,
 			SellerNick:      it.SellerNick,
 			SellerID:        it.SellerID,
-			ImageURL:        it.ImageURL,
+			ImageURL:        cover,
 			ImageURLs:       imageURLs,
 			ItemURL:         it.ItemURL,
 			Category:        it.Category,
@@ -301,6 +372,11 @@ func (s *Service) persistItems(ctx context.Context, keyword string, run *models.
 			created++
 		} else {
 			updated++
+		}
+		if mid := models.MerchantKey(it.SellerID, it.SellerNick); mid != "" {
+			_ = models.Merchant{}.UpsertOnListingSight(
+				s.db.WithContext(ctx), mid, it.SellerNick, it.Location, it.ItemID, isNew,
+			)
 		}
 		_ = s.db.WithContext(ctx).Create(&models.ListingSnapshot{
 			ListingID: saved.ID,
@@ -330,8 +406,9 @@ func (s *Service) bumpWatchSchedule(ctx context.Context, watch *models.Watch, at
 
 func (s *Service) failRun(ctx context.Context, run *models.ScanRun, watch *models.Watch, cause error) {
 	finished := time.Now()
+	userMsg := goofish.UserMessage(cause)
 	run.Status = models.ScanStatusFailed
-	run.ErrorMessage = cause.Error()
+	run.ErrorMessage = userMsg
 	run.FinishedAt = &finished
 	_ = s.db.WithContext(ctx).Save(run).Error
 	if watch != nil {
@@ -344,7 +421,7 @@ func (s *Service) failRun(ctx context.Context, run *models.ScanRun, watch *model
 		_ = s.db.WithContext(ctx).Save(watch).Error
 	}
 	s.publish(ctx, constants.EventRadarScanFailed, map[string]any{
-		"runId": run.ID, "error": cause.Error(),
+		"runId": run.ID, "error": userMsg, "cause": cause.Error(),
 	})
 }
 
@@ -366,8 +443,27 @@ func (s *Service) ScanDueWatches(ctx context.Context, limit int) (int, error) {
 		return 0, err
 	}
 	ok := 0
+	if s.sessions == nil || !s.sessions.HasAvailable() {
+		if logger.Lg != nil {
+			logger.Lg.Debug("due scans skipped: no available goofish session")
+		}
+		return 0, nil
+	}
 	for _, w := range watches {
 		if _, err := s.StartWatchScan(ctx, w.ID); err != nil {
+			// Already queued/running is expected under a slow enrich — don't alarm.
+			if strings.Contains(err.Error(), "正在扫描中") || errors.Is(err, ErrPoolFull) {
+				if logger.Lg != nil {
+					logger.Lg.Debug("due watch skipped", zap.Uint("watchId", w.ID), zap.Error(err))
+				}
+				continue
+			}
+			if errors.Is(err, goofish.ErrNotLoggedIn) || goofish.IsRiskErr(err) {
+				if logger.Lg != nil {
+					logger.Lg.Debug("due watch skipped (session)", zap.Uint("watchId", w.ID), zap.Error(err))
+				}
+				continue
+			}
 			logger.Lg.Warn("due watch enqueue failed", zap.Uint("watchId", w.ID), zap.Error(err))
 			continue
 		}

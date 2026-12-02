@@ -22,7 +22,7 @@ func TestParseSearchResponse(t *testing.T) {
     }]
   }
 }`)
-	items, ret, err := ParseSearchResponse(raw)
+	items, ret, _, err := ParseSearchResponse(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestParseSearchResponse(t *testing.T) {
 }
 
 func TestClassifyRisk(t *testing.T) {
-	_, _, err := ParseSearchResponse([]byte(`{"ret":["RGV587_ERROR::SM"],"data":{}}`))
+	_, _, _, err := ParseSearchResponse([]byte(`{"ret":["RGV587_ERROR::SM"],"data":{}}`))
 	if err != ErrRiskControl {
 		t.Fatalf("err=%v", err)
 	}
@@ -112,6 +112,33 @@ func TestParseItemDetailBody(t *testing.T) {
 	}
 }
 
+func TestParseItemDetailNestedDesc(t *testing.T) {
+	raw := []byte(`{
+  "ret":["SUCCESS::调用成功"],
+  "data":{
+    "open":{
+      "item":{
+        "itemDO":{
+          "title":"嵌套",
+          "wantCnt":8,
+          "richTextDesc":"<p>正文在嵌套里</p>"
+        }
+      }
+    }
+  }
+}`)
+	d, err := parseItemDetail(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.WantCount != 8 {
+		t.Fatalf("want=%d", d.WantCount)
+	}
+	if d.Description != "正文在嵌套里" {
+		t.Fatalf("desc=%q", d.Description)
+	}
+}
+
 func TestParsePriceDecimal(t *testing.T) {
 	raw := []byte(`{
   "ret":["SUCCESS::调用成功"],
@@ -127,7 +154,7 @@ func TestParsePriceDecimal(t *testing.T) {
     }}}
   }]}
 }`)
-	items, _, err := ParseSearchResponse(raw)
+	items, _, _, err := ParseSearchResponse(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +174,7 @@ func TestParseSkipsZeroPrice(t *testing.T) {
     }}}
   }]}
 }`)
-	items, _, err := ParseSearchResponse(raw)
+	items, _, _, err := ParseSearchResponse(raw)
 	if err != nil {
 		t.Fatal(err)
 	}

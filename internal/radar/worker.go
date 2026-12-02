@@ -13,12 +13,11 @@ import (
 	"go.uber.org/zap"
 )
 
-var (
-	// ErrQueueFull is returned when the scan job queue is at capacity.
-	ErrQueueFull = errors.New("扫描队列已满，请稍后再试")
-	// ErrPoolClosed is returned when submitting after Stop.
-	ErrPoolClosed = errors.New("扫描池已关闭")
-)
+// ErrPoolClosed is returned when submitting after Stop.
+var ErrPoolClosed = errors.New("扫描池已关闭")
+
+// ErrPoolFull is returned when the hard queue capacity is reached.
+var ErrPoolFull = errors.New("扫描队列已满，请稍后再试")
 
 // scanJob is one watch scan execution owned by a ScanRun row.
 type scanJob struct {
@@ -26,26 +25,26 @@ type scanJob struct {
 	watchID uint
 }
 
-// WorkerPool is a bounded goroutine pool for browser-backed scan jobs.
-// Goofish uses one chromedp session (serialized), so workers default to 1;
-// the queue provides backpressure instead of unbounded go func() per request.
+// WorkerPool is a bounded-worker, hard-capped queue for browser-backed scans.
+// Workers pull FIFO. Capacity is QueueSize; Submit rejects when full.
 type WorkerPool struct {
-	workers   int
-	queueSize int
-	jobs      chan scanJob
-	handle    func(ctx context.Context, job scanJob)
+	workers  int
+	capacity int // hard queue cap
+	handle   func(ctx context.Context, job scanJob)
 
-	mu      sync.Mutex
-	closed  bool
-	started bool
-	wg      sync.WaitGroup
+	mu       sync.Mutex
+	cond     *sync.Cond
+	queue    []scanJob
+	closed   bool
+	started  bool
+	wg       sync.WaitGroup
 	stopOnce sync.Once
 }
 
 // PoolOptions configures the scan worker pool.
 type PoolOptions struct {
-	Workers   int // concurrent scan workers (1 recommended for single browser profile)
-	QueueSize int // buffered job capacity
+	Workers   int // concurrent scan workers (capped by session pool in practice)
+	QueueSize int // hard queue capacity (0 = default 32)
 }
 
 func normalizePoolOptions(opt PoolOptions) PoolOptions {
@@ -61,12 +60,14 @@ func normalizePoolOptions(opt PoolOptions) PoolOptions {
 // newWorkerPool builds a pool; call Start before Submit.
 func newWorkerPool(opt PoolOptions, handle func(ctx context.Context, job scanJob)) *WorkerPool {
 	opt = normalizePoolOptions(opt)
-	return &WorkerPool{
-		workers:   opt.Workers,
-		queueSize: opt.QueueSize,
-		jobs:      make(chan scanJob, opt.QueueSize),
-		handle:    handle,
+	p := &WorkerPool{
+		workers:  opt.Workers,
+		capacity: opt.QueueSize,
+		handle:   handle,
+		queue:    make([]scanJob, 0, opt.QueueSize),
 	}
+	p.cond = sync.NewCond(&p.mu)
+	return p
 }
 
 // Start launches worker goroutines. Safe to call once.
@@ -88,14 +89,18 @@ func (p *WorkerPool) Start() {
 	if logger.Lg != nil {
 		logger.Lg.Info("radar scan worker pool started",
 			zap.Int("workers", p.workers),
-			zap.Int("queueSize", p.queueSize),
+			zap.Int("queueCapacity", p.capacity),
 		)
 	}
 }
 
 func (p *WorkerPool) loop(workerID int) {
 	defer p.wg.Done()
-	for job := range p.jobs {
+	for {
+		job, ok := p.dequeue()
+		if !ok {
+			return
+		}
 		if logger.Lg != nil {
 			logger.Lg.Debug("radar scan worker picked job",
 				zap.Int("worker", workerID),
@@ -124,28 +129,40 @@ func (p *WorkerPool) loop(workerID int) {
 	}
 }
 
-// Submit enqueues a job. Non-blocking: returns ErrQueueFull when the buffer is full.
+// dequeue waits for a job or pool close. ok=false means worker should exit.
+func (p *WorkerPool) dequeue() (scanJob, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for len(p.queue) == 0 && !p.closed {
+		p.cond.Wait()
+	}
+	if len(p.queue) == 0 {
+		return scanJob{}, false
+	}
+	job := p.queue[0]
+	p.queue = p.queue[1:]
+	return job, true
+}
+
+// Submit enqueues a job or returns ErrPoolFull when at capacity.
 func (p *WorkerPool) Submit(job scanJob) error {
 	if p == nil {
 		return fmt.Errorf("scan worker pool not configured")
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.closed {
-		p.mu.Unlock()
 		return ErrPoolClosed
 	}
 	if !p.started {
-		p.mu.Unlock()
 		return fmt.Errorf("scan worker pool not started")
 	}
-	p.mu.Unlock()
-
-	select {
-	case p.jobs <- job:
-		return nil
-	default:
-		return ErrQueueFull
+	if p.capacity > 0 && len(p.queue) >= p.capacity {
+		return ErrPoolFull
 	}
+	p.queue = append(p.queue, job)
+	p.cond.Signal()
+	return nil
 }
 
 // Len returns the number of queued (not yet running) jobs.
@@ -153,15 +170,17 @@ func (p *WorkerPool) Len() int {
 	if p == nil {
 		return 0
 	}
-	return len(p.jobs)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.queue)
 }
 
-// Cap returns the job queue capacity.
+// Cap returns the hard queue capacity.
 func (p *WorkerPool) Cap() int {
 	if p == nil {
 		return 0
 	}
-	return cap(p.jobs)
+	return p.capacity
 }
 
 // Workers returns configured worker count.
@@ -172,7 +191,7 @@ func (p *WorkerPool) Workers() int {
 	return p.workers
 }
 
-// Stop closes the queue, drains remaining jobs, then waits for workers.
+// Stop wakes workers, drains remaining queued jobs, then waits for exit.
 // ctx bounds how long to wait after close.
 func (p *WorkerPool) Stop(ctx context.Context) error {
 	if p == nil {
@@ -180,14 +199,9 @@ func (p *WorkerPool) Stop(ctx context.Context) error {
 	}
 	p.stopOnce.Do(func() {
 		p.mu.Lock()
-		queued := 0
-		if p.jobs != nil {
-			queued = len(p.jobs)
-		}
+		queued := len(p.queue)
 		p.closed = true
-		if p.jobs != nil {
-			close(p.jobs)
-		}
+		p.cond.Broadcast()
 		p.mu.Unlock()
 		if logger.Lg != nil {
 			logger.Lg.Info("radar scan worker pool stopping", zap.Int("queued", queued))

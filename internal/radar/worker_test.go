@@ -52,13 +52,16 @@ func TestWorkerPoolSerialExecution(t *testing.T) {
 	}
 }
 
-func TestWorkerPoolRejectsWhenFull(t *testing.T) {
+func TestWorkerPoolQueuesWhenBusy(t *testing.T) {
 	block := make(chan struct{})
 	var startedOnce sync.Once
 	started := make(chan struct{})
+	var ran atomic.Int32
+
 	p := newWorkerPool(PoolOptions{Workers: 1, QueueSize: 1}, func(ctx context.Context, job scanJob) {
 		startedOnce.Do(func() { close(started) })
 		<-block
+		ran.Add(1)
 	})
 	p.Start()
 	t.Cleanup(func() {
@@ -74,11 +77,15 @@ func TestWorkerPoolRejectsWhenFull(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("worker did not start")
 	}
+	// Hard capacity is 1; one more may queue, then reject.
 	if err := p.Submit(scanJob{runID: 2}); err != nil {
-		t.Fatalf("second submit (buffer): %v", err)
+		t.Fatalf("second submit: %v", err)
 	}
-	if err := p.Submit(scanJob{runID: 3}); err != ErrQueueFull {
-		t.Fatalf("expected ErrQueueFull, got %v", err)
+	if err := p.Submit(scanJob{runID: 3}); err != ErrPoolFull {
+		t.Fatalf("expected ErrPoolFull, got %v", err)
+	}
+	if got := p.Len(); got != 1 {
+		t.Fatalf("expected queued depth 1, got %d", got)
 	}
 }
 

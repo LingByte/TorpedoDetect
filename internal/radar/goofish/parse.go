@@ -36,14 +36,15 @@ type searchCard struct {
 }
 
 // ParseSearchResponse converts an mtop search JSON payload into collected items.
-func ParseSearchResponse(raw []byte) ([]collect.Item, string, error) {
+// skipped is the count of cards that could not be mapped (shape drift).
+func ParseSearchResponse(raw []byte) (items []collect.Item, ret string, skipped int, err error) {
 	var env mtopEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, "", fmt.Errorf("invalid mtop json: %w", err)
+		return nil, "", 0, fmt.Errorf("invalid mtop json: %w", err)
 	}
-	ret := strings.Join(env.Ret, ",")
+	ret = strings.Join(env.Ret, ",")
 	if err := classifyRet(ret); err != nil {
-		return nil, ret, err
+		return nil, ret, 0, err
 	}
 	var data searchData
 	if len(env.Data) > 0 {
@@ -53,7 +54,7 @@ func ParseSearchResponse(raw []byte) ([]collect.Item, string, error) {
 				ResultList []searchCard `json:"resultList"`
 			}
 			if err2 := json.Unmarshal(env.Data, &alt); err2 != nil {
-				return nil, ret, fmt.Errorf("parse search data: %w", err)
+				return nil, ret, 0, fmt.Errorf("parse search data: %w", err)
 			}
 			data.ResultList = alt.ResultList
 		}
@@ -63,9 +64,11 @@ func ParseSearchResponse(raw []byte) ([]collect.Item, string, error) {
 		item, ok := mapCard(card)
 		if ok {
 			out = append(out, item)
+			continue
 		}
+		skipped++
 	}
-	return out, ret, nil
+	return out, ret, skipped, nil
 }
 
 func classifyRet(ret string) error {
@@ -73,6 +76,8 @@ func classifyRet(ret string) error {
 	switch {
 	case strings.Contains(u, "SUCCESS"):
 		return nil
+	case strings.Contains(u, "TIMEOUT"), strings.Contains(u, "接口超时"):
+		return fmt.Errorf("%w: %s", ErrTimeout, ret)
 	case strings.Contains(u, "RGV587_ERROR"), strings.Contains(u, "::SM"):
 		return ErrRiskControl
 	case strings.Contains(u, "USER_VALIDATE"), strings.Contains(u, "验证"):
@@ -84,10 +89,10 @@ func classifyRet(ret string) error {
 	case ret == "":
 		return nil
 	default:
-		if strings.Contains(u, "FAIL") {
+		if strings.Contains(u, "FAIL") || strings.Contains(u, "ERROR") {
 			return fmt.Errorf("%w: %s", ErrBizFail, ret)
 		}
-		return nil
+		return fmt.Errorf("%w: %s", ErrBizFail, ret)
 	}
 }
 

@@ -4,11 +4,13 @@ package goofish
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -48,6 +50,8 @@ type Session struct {
 	tabCancel     context.CancelFunc
 	lastCall      time.Time
 	cooldownUntil time.Time
+	needVerify    bool
+	verifyURL     string
 	visible       bool
 
 	loginMu     sync.Mutex
@@ -62,6 +66,9 @@ type Session struct {
 	cachedAccount  Account
 	cachedLoggedIn bool
 	cachedAt       time.Time
+
+	// Optional hook when cooldown / verify state changes (session pool persists to DB).
+	onStateChange func()
 }
 
 // NewSession prepares a Goofish browser session (lazy start).
@@ -226,21 +233,50 @@ window.chrome = window.chrome || { runtime: {} };
 }
 
 // runTab runs actions on the current tab with a timeout.
-// On failure chromedp cancels tabCtx; we clear it so the next call can revive.
+// On timeout/cancel we hard-kill the tab: chromedp sometimes ignores ctx when CDP is wedged.
 func (s *Session) runTab(timeout time.Duration, actions ...chromedp.Action) error {
 	if s.tabCtx == nil || s.tabCtx.Err() != nil {
 		if err := s.reviveTabLocked(homeURL); err != nil {
 			return err
 		}
 	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
 	ctx, cancel := context.WithTimeout(s.tabCtx, timeout)
 	defer cancel()
-	err := chromedp.Run(ctx, actions...)
-	if err != nil && (s.tabCtx == nil || s.tabCtx.Err() != nil) {
-		s.tabCancel = nil
-		s.tabCtx = nil
+
+	done := make(chan error, 1)
+	go func() {
+		done <- chromedp.Run(ctx, actions...)
+	}()
+
+	hard := time.NewTimer(timeout + 3*time.Second)
+	defer hard.Stop()
+	select {
+	case err := <-done:
+		if err != nil && (s.tabCtx == nil || s.tabCtx.Err() != nil || isDeadline(err)) {
+			s.killTabLocked()
+		}
+		return err
+	case <-hard.C:
+		s.killTabLocked()
+		return fmt.Errorf("%w: tab hard-timeout after %s", ErrBrowser, timeout)
 	}
-	return err
+}
+
+func (s *Session) killTabLocked() {
+	if s.tabCancel != nil {
+		s.tabCancel()
+	}
+	s.tabCancel = nil
+	s.tabCtx = nil
+}
+
+func isDeadline(err error) bool {
+	return err != nil && (errors.Is(err, context.DeadlineExceeded) ||
+		strings.Contains(err.Error(), "context deadline exceeded") ||
+		strings.Contains(err.Error(), "context canceled"))
 }
 
 // Status describes login / cooldown state.
@@ -251,10 +287,12 @@ type Status struct {
 	Headless      bool      `json:"headless"`
 	CooldownUntil time.Time `json:"cooldownUntil,omitempty"`
 	InCooldown    bool      `json:"inCooldown"`
-	LoginURL     string `json:"loginUrl,omitempty"`
-	LoginPending bool   `json:"loginPending"`
-	LoginError   string `json:"loginError,omitempty"`
-	QRImage      string `json:"qrImage,omitempty"` // data URL for in-page scan
+	NeedVerify    bool      `json:"needVerify"`
+	VerifyURL     string    `json:"verifyUrl,omitempty"`
+	LoginURL      string    `json:"loginUrl,omitempty"`
+	LoginPending  bool      `json:"loginPending"`
+	LoginError    string    `json:"loginError,omitempty"`
+	QRImage       string    `json:"qrImage,omitempty"` // data URL for in-page scan
 }
 
 // Status returns current session status by inspecting cookies.
@@ -360,6 +398,8 @@ func (s *Session) baseStatus() Status {
 		Headless:      s.cfg.Headless,
 		CooldownUntil: s.cooldownUntil,
 		InCooldown:    time.Now().Before(s.cooldownUntil),
+		NeedVerify:    s.needVerify,
+		VerifyURL:     s.verifyURL,
 		LoginURL:      homeURL,
 	}
 }
@@ -638,6 +678,79 @@ func (s *Session) ClearProfile() error {
 
 func (s *Session) markCooldown(d time.Duration) {
 	s.cooldownUntil = time.Now().Add(d)
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+}
+
+// MarkRisk sets need-verify + cooldown and optional punish URL.
+func (s *Session) MarkRisk(d time.Duration, verifyURL string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.markRiskLocked(d, verifyURL)
+}
+
+// markRiskLocked is for callers that already hold s.mu (e.g. Collector.Search).
+func (s *Session) markRiskLocked(d time.Duration, verifyURL string) {
+	s.needVerify = true
+	if verifyURL != "" {
+		s.verifyURL = verifyURL
+	}
+	if d > 0 {
+		s.cooldownUntil = time.Now().Add(d)
+	}
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+}
+
+// ClearVerify clears captcha gate after the user confirms they passed it.
+func (s *Session) ClearVerify() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.needVerify = false
+	s.verifyURL = ""
+	s.cooldownUntil = time.Time{}
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+}
+
+// ApplyPersistedState restores cooldown / verify from DB on pool load.
+func (s *Session) ApplyPersistedState(cooldownUntil time.Time, needVerify bool, verifyURL string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cooldownUntil = cooldownUntil
+	s.needVerify = needVerify
+	s.verifyURL = verifyURL
+}
+
+// SetStateChangeHook registers a callback after risk/cooldown mutations.
+func (s *Session) SetStateChangeHook(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onStateChange = fn
+}
+
+// CooldownUntil returns the in-memory cooldown deadline.
+func (s *Session) CooldownUntil() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cooldownUntil
+}
+
+// NeedVerify reports whether human verification is required.
+func (s *Session) NeedVerify() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.needVerify
+}
+
+// VerifyURL returns the last known punish / captcha URL.
+func (s *Session) VerifyURL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.verifyURL
 }
 
 func (s *Session) throttle() {

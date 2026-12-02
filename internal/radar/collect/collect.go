@@ -37,11 +37,16 @@ type Query struct {
 	MaxPrice *float64
 }
 
+// EnrichProgress is called after each detail attempt (success or skip).
+// item is the (possibly updated) listing; ok is true when detail mtop succeeded.
+type EnrichProgress func(item Item, index, total int, ok bool)
+
 // Collector fetches public on-sale listings for a keyword.
 type Collector interface {
 	// Search returns list cards only (no detail mtop).
 	Search(ctx context.Context, q Query) ([]Item, error)
 	// EnrichDetails fills want/browse/description/images via detail API (slow, separate from Search).
-	EnrichDetails(ctx context.Context, items []Item) error
+	// onProgress may be nil; when set it is invoked after each item so callers can persist early.
+	EnrichDetails(ctx context.Context, items []Item, onProgress EnrichProgress) error
 	Name() string
 }
