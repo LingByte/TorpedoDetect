@@ -114,10 +114,13 @@ func Fail(c *gin.Context, msg string, data any) {
 
 // FailWithCode writes an error envelope with a custom Code and
 // message. The HTTP status is 200; the business code is in the envelope.
+// When msg is non-empty it is used as-is (MsgKey cleared so i18n cannot
+// mask the concrete diagnostic).
 func FailWithCode(c *gin.Context, code response.Code, msg string, data any) {
 	ae := response.Err(code)
 	if msg != "" {
 		ae.Message = msg
+		ae.MsgKey = ""
 	}
 	c.JSON(http.StatusOK, buildEnvelope(c, ae, data))
 }

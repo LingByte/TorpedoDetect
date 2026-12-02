@@ -11,10 +11,7 @@
 //	pkgstorage.Write("avatars/photo.jpg", reader)
 //	url := pkgstorage.PublicURL("avatars/photo.jpg")
 //
-// To switch to cloud storage (S3/OSS/COS/MinIO etc.):
-//  1. go get the corresponding driver module, e.g. go get github.com/LingByte/TorpedoDetect/pkg/stores/s3
-//  2. Add a case in Init() for the driver
-//  3. Set storage.driver in configs/config.yaml
+// To switch to cloud storage later, add a driver under pkg/common/stores and a case in Init().
 package storage
 
 import (
@@ -22,8 +19,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/LingByte/TorpedoDetect/pkg/stores"
-	"github.com/LingByte/TorpedoDetect/pkg/stores/local"
+	"github.com/LingByte/TorpedoDetect/pkg/common/stores"
+	"github.com/LingByte/TorpedoDetect/pkg/common/stores/local"
 )
 
 // Package-level singleton.
