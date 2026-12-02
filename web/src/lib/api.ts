@@ -30,7 +30,9 @@ export type Listing = {
   id: string
   itemId: string
   title: string
+  description?: string
   price: number
+  originalPrice?: number
   wantCount: number
   browseCount: number
   collectCount: number
@@ -38,11 +40,15 @@ export type Listing = {
   location?: string
   sellerNick?: string
   imageUrl?: string
+  imageUrls?: string[]
   itemUrl?: string
+  category?: string
+  conditionLabel?: string
   keyword?: string
   lastSeenAt: string
   firstSeenAt?: string
   publishedAt?: string
+  detailFetchedAt?: string
 }
 
 export type ScanRun = {
@@ -83,6 +89,23 @@ export type MarketReport = {
     wantMedian: number
   }
   generatedNote: string
+}
+
+export type OpportunityBrief = {
+  enabled: boolean
+  summary?: string
+  hotThemes?: string[]
+  recommendedBands?: string[]
+  risks?: string[]
+  actions?: string[]
+  model?: string
+  generatedAt?: string
+  note?: string
+}
+
+export type OpportunityBriefResult = {
+  report: MarketReport
+  brief: OpportunityBrief
 }
 
 function isSuccessCode(code: number | string) {
@@ -138,6 +161,7 @@ export const api = {
       loginPending?: boolean
       loginError?: string
       loginUrl?: string
+      qrImage?: string
       note?: string
     }>('/api/v1/radar/session'),
   loginSession: () =>
@@ -145,6 +169,7 @@ export const api = {
       started?: boolean
       loginPending?: boolean
       loginUrl?: string
+      qrImage?: string
       loggedIn: boolean
       userId?: string
       nick?: string
@@ -159,8 +184,33 @@ export const api = {
   },
   createWatch: async (payload: { name: string; keyword: string; pages?: number; intervalSec?: number }) =>
     normalizeWatch(await request<Watch>('/api/v1/radar/watches', { method: 'POST', body: JSON.stringify(payload) })),
-  scanWatch: (id: string) =>
-    request<ScanRun>(`/api/v1/radar/watches/${encodeURIComponent(snowflakeId(id))}/scan`, { method: 'POST' }),
+  scanWatch: async (id: string) =>
+    normalizeScan(
+      await request<ScanRun>(`/api/v1/radar/watches/${encodeURIComponent(snowflakeId(id))}/scan`, {
+        method: 'POST',
+      }),
+    ),
+  getScan: async (id: string) =>
+    normalizeScan(
+      await request<ScanRun>(`/api/v1/radar/scans/${encodeURIComponent(snowflakeId(id))}`),
+    ),
+  /** Poll until scan reaches success/failed (list+detail async job). */
+  waitScan: async (id: string, opts?: { intervalMs?: number; timeoutMs?: number; onUpdate?: (s: ScanRun) => void }) => {
+    const interval = opts?.intervalMs ?? 2000
+    const timeout = opts?.timeoutMs ?? 12 * 60 * 1000
+    const started = Date.now()
+    let last = await api.getScan(id)
+    opts?.onUpdate?.(last)
+    while (last.status === 'pending' || last.status === 'running' || last.status === 'enriching') {
+      if (Date.now() - started > timeout) {
+        throw new Error('扫描超时：后台任务仍在进行，可稍后在概览查看扫描记录')
+      }
+      await new Promise((r) => setTimeout(r, interval))
+      last = await api.getScan(id)
+      opts?.onUpdate?.(last)
+    }
+    return last
+  },
   deleteWatch: (id: string) =>
     request<{ deleted: boolean }>(`/api/v1/radar/watches/${encodeURIComponent(snowflakeId(id))}`, {
       method: 'DELETE',
@@ -172,6 +222,19 @@ export const api = {
     return { ...page, list: (page.list || []).map(normalizeListing) }
   },
   report: (keyword: string) => request<MarketReport>(`/api/v1/radar/report?keyword=${encodeURIComponent(keyword)}`),
+  opportunityBrief: async (keyword: string, topN = 15) => {
+    const out = await request<OpportunityBriefResult>('/api/v1/radar/opportunity/brief', {
+      method: 'POST',
+      body: JSON.stringify({ keyword, topN }),
+    })
+    return {
+      ...out,
+      report: {
+        ...out.report,
+        topHeat: (out.report.topHeat || []).map(normalizeListing),
+      },
+    }
+  },
   listScans: async () => {
     const page = await request<Page<ScanRun>>('/api/v1/radar/scans?page=1&size=20')
     return { ...page, list: (page.list || []).map(normalizeScan) }

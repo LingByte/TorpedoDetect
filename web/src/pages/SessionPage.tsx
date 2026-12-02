@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
+import { motion, AnimatePresence } from 'motion/react'
+import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Separator } from '@/components/ui/separator'
+import { PageFade } from '@/components/motion/page'
 
 type SessionInfo = {
   available?: boolean
@@ -14,6 +18,7 @@ type SessionInfo = {
   loginPending?: boolean
   loginError?: string
   loginUrl?: string
+  qrImage?: string
   note?: string
 }
 
@@ -21,6 +26,7 @@ export default function SessionPage() {
   const [info, setInfo] = useState<SessionInfo | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
+  const [qrImage, setQrImage] = useState('')
   const pollRef = useRef<number | null>(null)
 
   const stopPoll = () => {
@@ -32,16 +38,20 @@ export default function SessionPage() {
 
   const applySession = (st: SessionInfo) => {
     setInfo(st)
+    if (st.qrImage) {
+      setQrImage(st.qrImage)
+    }
     if (st.loggedIn) {
       stopPoll()
       setBusy(false)
+      setQrImage('')
       const who = st.nick ? `${st.nick}（${st.userId}）` : st.userId || '未知账号'
       setMsg(`当前已登录：${who}`)
       return 'loggedIn' as const
     }
     if (st.loginPending) {
       setBusy(true)
-      setMsg('桌面浏览器登录中，请在弹出窗口完成扫码…')
+      setMsg('请用闲鱼 App 扫描本页二维码（后台无头等待，不会弹出 Chrome）')
       return 'pending' as const
     }
     if (st.loginError) {
@@ -64,8 +74,12 @@ export default function SessionPage() {
     pollRef.current = window.setInterval(async () => {
       try {
         const state = await reload()
-        if (state === 'loggedIn' || state === 'error') {
+        if (state === 'loggedIn') {
           stopPoll()
+          toast.success('扫码登录成功')
+        } else if (state === 'error') {
+          stopPoll()
+          toast.error(msg || '登录失败')
         }
       } catch (e) {
         setMsg((e as Error).message)
@@ -94,24 +108,31 @@ export default function SessionPage() {
 
   const login = async () => {
     setBusy(true)
-    setMsg('正在打开桌面浏览器访问 https://www.goofish.com/ …')
+    setQrImage('')
+    setMsg('正在后台生成登录二维码…')
     stopPoll()
     try {
       const st = await api.loginSession()
-      setMsg(st.hint || '浏览器已打开，请在弹出窗口扫码；正在等待登录…')
+      if (st.qrImage) {
+        setQrImage(st.qrImage)
+      }
+      setMsg(st.hint || '请用闲鱼 App 扫描本页二维码')
       startPoll()
     } catch (e) {
       setBusy(false)
       setMsg((e as Error).message)
+      toast.error((e as Error).message)
     }
   }
 
   const clear = async () => {
     setBusy(true)
     stopPoll()
+    setQrImage('')
     try {
       await api.clearSession()
-      setMsg('已清除浏览器 Profile，请重新扫码登录')
+      setMsg('已清除浏览器 Profile，请重新获取二维码')
+      toast.message('会话已清除')
       await reload()
     } catch (e) {
       setMsg((e as Error).message)
@@ -121,13 +142,14 @@ export default function SessionPage() {
   }
 
   const displayName = info?.nick || (info?.userId ? `用户 ${info.userId}` : null)
+  const showQR = Boolean(qrImage) && !info?.loggedIn
 
   return (
-    <div className="space-y-6">
+    <PageFade className="space-y-6">
       <div>
         <h1 className="font-display text-3xl text-foam">会话</h1>
         <p className="mt-1 text-sm text-mist">
-          打开官方桌面站 www.goofish.com 登录；只有出现账号 ID（unb）才算成功
+          在本页扫码登录闲鱼（passport 出码，不弹 Chrome；确认后才写入采集会话）
         </p>
       </div>
 
@@ -153,35 +175,64 @@ export default function SessionPage() {
                 </div>
               </div>
             ) : (
-              <div className="mt-2 text-foam">尚未登录。请点击下方按钮扫码。</div>
+              <div className="mt-2 text-foam">尚未登录。点击下方按钮获取二维码。</div>
             )}
           </div>
 
+          <AnimatePresence>
+            {showQR && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                transition={{ duration: 0.3 }}
+                className="flex flex-col items-center gap-3 rounded-2xl border border-radar/30 bg-ink/50 p-5"
+              >
+                <div className="text-xs uppercase tracking-[0.2em] text-radar">闲鱼 App 扫码</div>
+                <img
+                  src={qrImage}
+                  alt="闲鱼登录二维码"
+                  className="h-56 w-56 rounded-xl border border-line bg-white object-contain p-2 shadow-[0_0_24px_rgba(45,212,191,0.15)]"
+                />
+                <p className="max-w-sm text-center text-xs leading-relaxed text-mist">
+                  打开闲鱼 App → 左上角扫一扫。确认登录后本页会自动变成「已登录」。
+                </p>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <Separator />
           <p>Profile：{info?.profileDir || '—'}</p>
           {info?.inCooldown && <Badge variant="danger">风控冷却中</Badge>}
           <div className="flex flex-wrap gap-3">
-            <Button disabled={busy} onClick={login}>
-              {busy ? '等待扫码…' : info?.loggedIn ? '重新扫码 / 切换账号' : '打开扫码登录'}
+            <Button disabled={busy && !showQR} onClick={login}>
+              {busy && !showQR
+                ? '生成二维码…'
+                : info?.loggedIn
+                  ? '重新扫码 / 切换账号'
+                  : showQR
+                    ? '刷新二维码'
+                    : '获取扫码登录'}
             </Button>
             <Button
               variant="secondary"
-              disabled={busy}
+              disabled={busy && !showQR}
               onClick={() => reload().catch((e: Error) => setMsg(e.message))}
             >
               刷新状态
             </Button>
-            <Button variant="danger" disabled={busy} onClick={clear}>
+            <Button variant="danger" disabled={busy && !showQR} onClick={clear}>
               清除会话
             </Button>
           </div>
           {msg && <p className="rounded-md border border-line bg-ink/40 px-3 py-2 text-foam">{msg}</p>}
           <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed">
-            <li>进入本页会从后端重新读取登录态；切走再回来不会丢账号。</li>
-            <li>若提示 chrome failed / profile lock：先「清除会话」，等 2 秒再登录，不要连点。</li>
-            <li>商品库只展示真实扫描结果；请先创建关注并点「立即扫描」。</li>
+            <li>获取二维码走官方 passport 接口，通常 1 秒内返回，不弹窗。</li>
+            <li>二维码约两分钟过期；过期点「刷新二维码」。</li>
+            <li>扫码确认后才会把 Cookie 写入采集 Profile。</li>
           </ul>
         </CardContent>
       </Card>
-    </div>
+    </PageFade>
   )
 }

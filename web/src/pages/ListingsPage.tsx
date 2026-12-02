@@ -6,6 +6,8 @@ import { cn, formatHeat, formatPrice, formatRelativeTime } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
+import { PageFade } from '@/components/motion/page'
 
 type SortKey = 'heat' | 'price' | 'want' | 'newest'
 
@@ -28,6 +30,7 @@ export default function ListingsPage() {
   const [watches, setWatches] = useState<Watch[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [expanded, setExpanded] = useState<string | null>(null)
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE) || 1)
 
@@ -87,7 +90,7 @@ export default function ListingsPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <PageFade className="space-y-6">
       <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div>
           <h1 className="font-display text-3xl text-foam">商品库</h1>
@@ -184,6 +187,14 @@ export default function ListingsPage() {
 
       {error && <div className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">{error}</div>}
 
+      {busy && items.length === 0 && (
+        <div className="space-y-2 rounded-2xl border border-line/80 bg-panel/40 p-4">
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-2/3" />
+        </div>
+      )}
+
       {items.length > 0 ? (
         <div className="overflow-hidden rounded-2xl border border-line/80 bg-panel/40">
           <div className="hidden grid-cols-[96px_minmax(0,1fr)_100px_88px_88px_120px_72px] gap-3 border-b border-line px-4 py-2 text-xs text-mist md:grid">
@@ -196,68 +207,107 @@ export default function ListingsPage() {
             <span />
           </div>
           <ul className="divide-y divide-line/70">
-            {items.map((it) => (
-              <li
-                key={it.id}
-                className="grid grid-cols-[72px_minmax(0,1fr)] gap-3 px-3 py-3 transition hover:bg-panel-2/60 md:grid-cols-[96px_minmax(0,1fr)_100px_88px_88px_120px_72px] md:items-center md:px-4"
-              >
-                <a
-                  href={it.itemUrl || '#'}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="block overflow-hidden rounded-lg border border-line/70 bg-ink/40"
-                >
-                  <div className="aspect-square">
-                    {it.imageUrl ? (
-                      <img src={it.imageUrl} alt="" className="h-full w-full object-cover" loading="lazy" />
-                    ) : (
-                      <div className="flex h-full items-center justify-center text-[10px] text-mist">无图</div>
-                    )}
-                  </div>
-                </a>
-
-                <div className="min-w-0 space-y-1.5 md:pr-2">
-                  <a
-                    href={it.itemUrl || '#'}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="line-clamp-2 text-sm font-medium leading-snug text-foam hover:text-radar"
-                  >
-                    {it.title}
-                  </a>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-mist">
-                    {it.keyword && <Badge variant="muted">{it.keyword}</Badge>}
-                    <span>{it.location || '地区未知'}</span>
-                    {it.sellerNick && <span>· {it.sellerNick}</span>}
-                  </div>
-                  <div className="flex flex-wrap gap-3 text-xs md:hidden">
-                    <span className="font-display text-base text-amber">{formatPrice(it.price)}</span>
-                    <span className="text-mist">热度 {formatHeat(it.heat)}</span>
-                    <span className="text-mist">想要 {it.wantCount}</span>
-                    <span className="text-mist">{formatRelativeTime(it.lastSeenAt)}</span>
-                  </div>
-                </div>
-
-                <div className="hidden font-display text-lg text-amber md:block">{formatPrice(it.price)}</div>
-                <div className="hidden font-mono text-sm text-mist md:block">{formatHeat(it.heat)}</div>
-                <div className="hidden font-mono text-sm text-mist md:block">{it.wantCount}</div>
-                <div className="hidden text-xs text-mist md:block">{formatRelativeTime(it.lastSeenAt)}</div>
-                <div className="hidden md:block">
-                  {it.itemUrl ? (
-                    <a
-                      href={it.itemUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-radar hover:underline"
+            {items.map((it) => {
+              const open = expanded === it.id
+              const gallery = it.imageUrls?.length ? it.imageUrls : it.imageUrl ? [it.imageUrl] : []
+              return (
+                <li key={it.id} className="transition hover:bg-panel-2/60">
+                  <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-3 px-3 py-3 md:grid-cols-[96px_minmax(0,1fr)_100px_88px_88px_120px_72px] md:items-center md:px-4">
+                    <button
+                      type="button"
+                      onClick={() => setExpanded(open ? null : it.id)}
+                      className="block overflow-hidden rounded-lg border border-line/70 bg-ink/40 text-left"
                     >
-                      原链 <ExternalLink className="h-3 w-3" />
-                    </a>
-                  ) : (
-                    <span className="text-xs text-mist">—</span>
+                      <div className="aspect-square">
+                        {it.imageUrl ? (
+                          <img src={it.imageUrl} alt="" className="h-full w-full object-cover" loading="lazy" />
+                        ) : (
+                          <div className="flex h-full items-center justify-center text-[10px] text-mist">无图</div>
+                        )}
+                      </div>
+                    </button>
+
+                    <div className="min-w-0 space-y-1.5 md:pr-2">
+                      <button
+                        type="button"
+                        onClick={() => setExpanded(open ? null : it.id)}
+                        className="line-clamp-2 text-left text-sm font-medium leading-snug text-foam hover:text-radar"
+                      >
+                        {it.title}
+                      </button>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-mist">
+                        {it.keyword && <Badge variant="muted">{it.keyword}</Badge>}
+                        {it.conditionLabel && <Badge variant="amber">{it.conditionLabel}</Badge>}
+                        <span>{it.location || '地区未知'}</span>
+                        {it.sellerNick && <span>· {it.sellerNick}</span>}
+                        {it.description ? (
+                          <span className="text-radar">{open ? '收起详情' : '查看详情'}</span>
+                        ) : (
+                          <span className="opacity-60">暂无正文</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-3 text-xs md:hidden">
+                        <span className="font-display text-base text-amber">{formatPrice(it.price)}</span>
+                        <span className="text-mist">热度 {formatHeat(it.heat)}</span>
+                        <span className="text-mist">想要 {it.wantCount}</span>
+                        <span className="text-mist">{formatRelativeTime(it.lastSeenAt)}</span>
+                      </div>
+                    </div>
+
+                    <div className="hidden font-display text-lg text-amber md:block">{formatPrice(it.price)}</div>
+                    <div className="hidden font-mono text-sm text-mist md:block">{formatHeat(it.heat)}</div>
+                    <div className="hidden font-mono text-sm text-mist md:block">{it.wantCount}</div>
+                    <div className="hidden text-xs text-mist md:block">{formatRelativeTime(it.lastSeenAt)}</div>
+                    <div className="hidden md:block">
+                      {it.itemUrl ? (
+                        <a
+                          href={it.itemUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-radar hover:underline"
+                        >
+                          原链 <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {open && (
+                    <div className="space-y-3 border-t border-line/60 bg-ink/20 px-4 py-3 md:px-6">
+                      {gallery.length > 0 && (
+                        <div className="flex gap-2 overflow-x-auto pb-1">
+                          {gallery.map((url) => (
+                            <a
+                              key={url}
+                              href={url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="h-20 w-20 shrink-0 overflow-hidden rounded-md border border-line/70"
+                            >
+                              <img src={url} alt="" className="h-full w-full object-cover" loading="lazy" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-3 text-xs text-mist">
+                        {it.originalPrice ? <span>原价 {formatPrice(it.originalPrice)}</span> : null}
+                        {it.category ? <span>类目 {it.category}</span> : null}
+                        <span>浏览 {it.browseCount}</span>
+                        <span>收藏 {it.collectCount}</span>
+                        {it.detailFetchedAt ? (
+                          <span>详情入库 {formatRelativeTime(it.detailFetchedAt)}</span>
+                        ) : (
+                          <span>详情未补全（下次扫描会慢速拉取）</span>
+                        )}
+                      </div>
+                      <p className="whitespace-pre-wrap text-sm leading-relaxed text-foam/90">
+                        {it.description || '尚无商品正文，重新扫描后会按较长间隔补详情。'}
+                      </p>
+                    </div>
                   )}
-                </div>
-              </li>
-            ))}
+                </li>
+              )
+            })}
           </ul>
         </div>
       ) : (
@@ -293,6 +343,6 @@ export default function ListingsPage() {
           </div>
         </div>
       )}
-    </div>
+    </PageFade>
   )
 }

@@ -6,15 +6,18 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function formatPrice(n: number) {
+  if (!Number.isFinite(n)) return '—'
   return new Intl.NumberFormat('zh-CN', {
     style: 'currency',
     currency: 'CNY',
-    maximumFractionDigits: 0,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(n)
 }
 
 export function formatHeat(n: number) {
-  if (!Number.isFinite(n) || n <= 0) return '—'
+  if (!Number.isFinite(n) || n < 0) return '0'
+  if (n === 0) return '0'
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
   return n.toFixed(1)
 }

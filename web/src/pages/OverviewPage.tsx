@@ -4,6 +4,9 @@ import { api, type ScanRun, type Watch } from '@/lib/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { PageFade, Rise, Stagger } from '@/components/motion/page'
 
 export default function OverviewPage() {
   const [status, setStatus] = useState<{ collector: string; note: string } | null>(null)
@@ -17,6 +20,7 @@ export default function OverviewPage() {
   const [watches, setWatches] = useState<Watch[]>([])
   const [scans, setScans] = useState<ScanRun[]>([])
   const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     Promise.all([api.status(), api.session().catch(() => null), api.listWatches(), api.listScans()])
@@ -27,10 +31,11 @@ export default function OverviewPage() {
         setScans(s.list || [])
       })
       .catch((e: Error) => setError(e.message))
+      .finally(() => setLoading(false))
   }, [])
 
   return (
-    <div className="space-y-6">
+    <PageFade className="space-y-6">
       <div className="relative overflow-hidden rounded-2xl border border-line/80 bg-panel/60 p-8 glow-radar">
         <div className="pointer-events-none absolute -right-10 -top-10 h-56 w-56 rounded-full border border-radar/20" />
         <div className="pointer-events-none absolute -right-2 top-6 h-40 w-40 rounded-full border border-radar/10" />
@@ -54,40 +59,54 @@ export default function OverviewPage() {
 
       {error && <div className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">{error}</div>}
 
-      <div className="grid gap-4 md:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardDescription>采集器</CardDescription>
-            <CardTitle className="flex items-center gap-2">
-              {status?.collector || 'goofish'}
-              <Badge>LIVE</Badge>
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-sm text-mist">{status?.note}</CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardDescription>登录态</CardDescription>
-            <CardTitle>
-              {session?.loggedIn
-                ? session.nick || `用户 ${session.userId || ''}`
-                : '未登录'}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-sm text-mist">
-            {session?.loggedIn
-              ? `User ID：${session.userId || '—'}`
-              : '请先在「会话」页扫码登录'}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardDescription>关注中</CardDescription>
-            <CardTitle>{watches.length}</CardTitle>
-          </CardHeader>
-          <CardContent className="text-sm text-mist">最近扫描 {scans[0]?.keyword || '暂无'}</CardContent>
-        </Card>
-      </div>
+      <Stagger className="grid gap-4 md:grid-cols-3">
+        {loading ? (
+          <>
+            <Skeleton className="h-32" />
+            <Skeleton className="h-32" />
+            <Skeleton className="h-32" />
+          </>
+        ) : (
+          <>
+            <Rise>
+              <Card>
+                <CardHeader>
+                  <CardDescription>采集器</CardDescription>
+                  <CardTitle className="flex items-center gap-2">
+                    {status?.collector || 'goofish'}
+                    <Badge>LIVE</Badge>
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-sm text-mist">{status?.note}</CardContent>
+              </Card>
+            </Rise>
+            <Rise>
+              <Card>
+                <CardHeader>
+                  <CardDescription>登录态</CardDescription>
+                  <CardTitle>
+                    {session?.loggedIn ? session.nick || `用户 ${session.userId || ''}` : '未登录'}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-sm text-mist">
+                  {session?.loggedIn
+                    ? `User ID：${session.userId || '—'}`
+                    : '请先在「会话」页扫码登录'}
+                </CardContent>
+              </Card>
+            </Rise>
+            <Rise>
+              <Card>
+                <CardHeader>
+                  <CardDescription>关注中</CardDescription>
+                  <CardTitle>{watches.length}</CardTitle>
+                </CardHeader>
+                <CardContent className="text-sm text-mist">最近扫描 {scans[0]?.keyword || '暂无'}</CardContent>
+              </Card>
+            </Rise>
+          </>
+        )}
+      </Stagger>
 
       <Card>
         <CardHeader>
@@ -95,41 +114,63 @@ export default function OverviewPage() {
           <CardDescription>每次 ScanRun 的抓取结果</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="text-mist">
-                <tr className="border-b border-line">
-                  <th className="py-2 font-medium">关键词</th>
-                  <th className="py-2 font-medium">状态</th>
-                  <th className="py-2 font-medium">抓取</th>
-                  <th className="py-2 font-medium">新增</th>
-                </tr>
-              </thead>
-              <tbody>
+          {loading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-8 w-full" />
+              <Skeleton className="h-8 w-full" />
+              <Skeleton className="h-8 w-3/4" />
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>关键词</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>抓取</TableHead>
+                  <TableHead>新增</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {scans.slice(0, 8).map((s) => (
-                  <tr key={String(s.id)} className="border-b border-line/60">
-                    <td className="py-2.5 text-foam">{s.keyword}</td>
-                    <td className="py-2.5">
-                      <Badge variant={s.status === 'success' ? 'default' : s.status === 'failed' ? 'danger' : 'muted'}>
-                        {s.status}
+                  <TableRow key={String(s.id)}>
+                    <TableCell className="text-foam">{s.keyword}</TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={
+                          s.status === 'success'
+                            ? 'default'
+                            : s.status === 'failed'
+                              ? 'danger'
+                              : s.status === 'enriching' || s.status === 'running'
+                                ? 'amber'
+                                : 'muted'
+                        }
+                      >
+                        {s.status === 'enriching'
+                          ? '补详情'
+                          : s.status === 'running'
+                            ? '拉列表'
+                            : s.status === 'pending'
+                              ? '排队'
+                              : s.status}
                       </Badge>
-                    </td>
-                    <td className="py-2.5 font-mono text-mist">{s.fetched}</td>
-                    <td className="py-2.5 font-mono text-mist">{s.createdCount}</td>
-                  </tr>
+                    </TableCell>
+                    <TableCell className="font-mono text-mist">{s.fetched}</TableCell>
+                    <TableCell className="font-mono text-mist">{s.createdCount}</TableCell>
+                  </TableRow>
                 ))}
                 {scans.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="py-8 text-center text-mist">
+                  <TableRow>
+                    <TableCell colSpan={4} className="py-8 text-center text-mist">
                       还没有扫描记录
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 )}
-              </tbody>
-            </table>
-          </div>
+              </TableBody>
+            </Table>
+          )}
         </CardContent>
       </Card>
-    </div>
+    </PageFade>
   )
 }

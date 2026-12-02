@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
 import { api, type Watch } from '@/lib/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
+import { PageFade, Rise, Stagger } from '@/components/motion/page'
 
 export default function WatchesPage() {
   const [watches, setWatches] = useState<Watch[]>([])
@@ -13,11 +16,14 @@ export default function WatchesPage() {
   const [pages, setPages] = useState(1)
   const [busy, setBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
+  const [loading, setLoading] = useState(true)
 
   const reload = () => api.listWatches().then((p) => setWatches(p.list || []))
 
   useEffect(() => {
-    reload().catch((e: Error) => setMsg(e.message))
+    reload()
+      .catch((e: Error) => setMsg(e.message))
+      .finally(() => setLoading(false))
   }, [])
 
   const create = async () => {
@@ -29,8 +35,10 @@ export default function WatchesPage() {
       setKeyword('')
       await reload()
       setMsg('关注已创建')
+      toast.success('关注已创建')
     } catch (e) {
       setMsg((e as Error).message)
+      toast.error((e as Error).message)
     } finally {
       setBusy(null)
     }
@@ -38,13 +46,29 @@ export default function WatchesPage() {
 
   const scan = async (id: string) => {
     setBusy(`scan-${id}`)
-    setMsg('扫描中，真采集可能需要几十秒…')
+    setMsg('已提交扫描任务…')
     try {
-      const run = await api.scanWatch(id)
-      setMsg(`扫描完成：抓取 ${run.fetched}，新增 ${run.createdCount}`)
+      const started = await api.scanWatch(id)
+      toast.message('扫描任务已启动（列表与详情分阶段异步执行）')
+      const run = await api.waitScan(started.id, {
+        onUpdate: (s) => {
+          if (s.status === 'running') setMsg('正在拉取列表…')
+          else if (s.status === 'enriching')
+            setMsg(`列表已入库 ${s.fetched} 条，正在异步补全详情/热度…`)
+          else if (s.status === 'pending') setMsg('任务排队中…')
+        },
+      })
+      if (run.status === 'failed') {
+        setMsg(run.errorMessage || '扫描失败')
+        toast.error(run.errorMessage || '扫描失败')
+      } else {
+        setMsg(`扫描完成：抓取 ${run.fetched}，新增 ${run.createdCount}${run.errorMessage ? `（${run.errorMessage}）` : ''}`)
+        toast.success(`扫描完成 · 新增 ${run.createdCount}`)
+      }
       await reload()
     } catch (e) {
       setMsg((e as Error).message)
+      toast.error((e as Error).message)
     } finally {
       setBusy(null)
     }
@@ -56,16 +80,18 @@ export default function WatchesPage() {
     try {
       await api.deleteWatch(id)
       setMsg('已删除关注')
+      toast.message('已删除关注')
       await reload()
     } catch (e) {
       setMsg((e as Error).message)
+      toast.error((e as Error).message)
     } finally {
       setBusy(null)
     }
   }
 
   return (
-    <div className="space-y-6">
+    <PageFade className="space-y-6">
       <div>
         <h1 className="font-display text-3xl text-foam">关注</h1>
         <p className="mt-1 text-sm text-mist">用关键词持续探测公开在售与热度</p>
@@ -105,46 +131,57 @@ export default function WatchesPage() {
 
       {msg && <div className="rounded-lg border border-line bg-panel-2 px-4 py-3 text-sm text-foam">{msg}</div>}
 
-      <div className="grid gap-4">
-        {watches.map((w) => (
-          <Card key={String(w.id)}>
-            <CardContent className="flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="font-display text-lg text-foam">{w.name}</h3>
-                  <Badge variant={w.status === 1 ? 'default' : 'muted'}>{w.status === 1 ? 'active' : 'paused'}</Badge>
-                </div>
-                <p className="mt-1 text-sm text-mist">
-                  关键词 <span className="text-radar">{w.keyword}</span> · {w.pages} 页 · 间隔 {w.intervalSec}s
-                </p>
-                <p className="mt-1 font-mono text-xs text-mist/80">
-                  上次 {w.lastScannedAt ? new Date(w.lastScannedAt).toLocaleString() : '尚未扫描'}
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busy === `scan-${w.id}` || busy === `del-${w.id}`}
-                  onClick={() => scan(w.id)}
-                >
-                  {busy === `scan-${w.id}` ? '扫描中…' : '立即扫描'}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="danger"
-                  disabled={busy === `scan-${w.id}` || busy === `del-${w.id}`}
-                  onClick={() => remove(w.id)}
-                >
-                  {busy === `del-${w.id}` ? '删除中…' : '删除'}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        ))}
-        {watches.length === 0 && <div className="py-12 text-center text-mist">还没有关注，先创建一个吧</div>}
-      </div>
-    </div>
+      {loading ? (
+        <div className="space-y-3">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      ) : (
+        <Stagger className="grid gap-4">
+          {watches.map((w) => (
+            <Rise key={String(w.id)}>
+              <Card>
+                <CardContent className="flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-display text-lg text-foam">{w.name}</h3>
+                      <Badge variant={w.status === 1 ? 'default' : 'muted'}>
+                        {w.status === 1 ? 'active' : 'paused'}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 text-sm text-mist">
+                      关键词 <span className="text-radar">{w.keyword}</span> · {w.pages} 页 · 间隔 {w.intervalSec}s
+                    </p>
+                    <p className="mt-1 font-mono text-xs text-mist/80">
+                      上次 {w.lastScannedAt ? new Date(w.lastScannedAt).toLocaleString() : '尚未扫描'}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy === `scan-${w.id}` || busy === `del-${w.id}`}
+                      onClick={() => scan(w.id)}
+                    >
+                      {busy === `scan-${w.id}` ? '任务进行中…' : '立即扫描'}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="danger"
+                      disabled={busy === `scan-${w.id}` || busy === `del-${w.id}`}
+                      onClick={() => remove(w.id)}
+                    >
+                      {busy === `del-${w.id}` ? '删除中…' : '删除'}
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            </Rise>
+          ))}
+          {watches.length === 0 && <div className="py-12 text-center text-mist">还没有关注，先创建一个吧</div>}
+        </Stagger>
+      )}
+    </PageFade>
   )
 }
