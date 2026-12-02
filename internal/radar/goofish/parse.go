@@ -107,7 +107,10 @@ func mapCard(card searchCard) (collect.Item, bool) {
 		return collect.Item{}, false
 	}
 
-	price := parsePrice(ex["price"])
+	price := parsePrice(ex["price"], ex["soldPrice"], args["price"], args["soldPrice"])
+	if price <= 0 {
+		return collect.Item{}, false
+	}
 	// PC search often omits engagement; try several fields + fish tags, then detail enrich.
 	want := firstInt(
 		args["wantNum"], args["wantCnt"], args["want"],
@@ -165,14 +168,34 @@ func normalizeItemURL(target, itemID string) string {
 	return "https://www.goofish.com/item?id=" + itemID
 }
 
-func parsePrice(v any) float64 {
+func parsePrice(vals ...any) float64 {
+	for _, v := range vals {
+		if f := parsePriceOne(v); f > 0 {
+			return f
+		}
+	}
+	return 0
+}
+
+func parsePriceOne(v any) float64 {
 	switch t := v.(type) {
 	case float64:
 		return t
+	case json.Number:
+		f, _ := t.Float64()
+		return f
+	case int:
+		return float64(t)
+	case int64:
+		return float64(t)
 	case string:
 		s := strings.ReplaceAll(t, "¥", "")
 		s = strings.ReplaceAll(s, "￥", "")
+		s = strings.ReplaceAll(s, ",", "")
 		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0
+		}
 		f, _ := strconv.ParseFloat(s, 64)
 		return f
 	case []any:
@@ -182,7 +205,9 @@ func parsePrice(v any) float64 {
 				b.WriteString(fmt.Sprint(m["text"]))
 			}
 		}
-		return parsePrice(b.String())
+		return parsePriceOne(b.String())
+	case map[string]any:
+		return parsePrice(t["text"], t["price"], t["soldPrice"], t["value"])
 	default:
 		return 0
 	}
@@ -216,11 +241,22 @@ func toInt(v any) int {
 		s := strings.TrimSpace(t)
 		s = strings.TrimSuffix(s, "+")
 		s = strings.ReplaceAll(s, ",", "")
-		if strings.HasSuffix(strings.ToLower(s), "w") {
-			f, err := strconv.ParseFloat(strings.TrimSuffix(strings.ToLower(s), "w"), 64)
+		s = strings.ReplaceAll(s, "人", "")
+		lower := strings.ToLower(s)
+		if strings.HasSuffix(lower, "w") {
+			f, err := strconv.ParseFloat(strings.TrimSuffix(lower, "w"), 64)
 			if err == nil {
 				return int(f * 10000)
 			}
+		}
+		if strings.HasSuffix(s, "万") {
+			f, err := strconv.ParseFloat(strings.TrimSuffix(s, "万"), 64)
+			if err == nil {
+				return int(f * 10000)
+			}
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return int(f)
 		}
 		n, _ := strconv.Atoi(s)
 		return n

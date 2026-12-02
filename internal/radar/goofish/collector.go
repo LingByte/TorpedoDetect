@@ -5,15 +5,16 @@ package goofish
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 	"time"
 
-	"github.com/chromedp/cdproto/runtime"
-	"github.com/chromedp/chromedp"
 	"github.com/LingByte/TorpedoDetect/internal/radar/collect"
 	"github.com/LingByte/TorpedoDetect/pkg/common/logger"
+	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/chromedp"
 	"go.uber.org/zap"
 )
 
@@ -62,7 +63,7 @@ func (c *Collector) Search(ctx context.Context, q collect.Query) ([]collect.Item
 	searchURL := "https://www.goofish.com/search?q=" + url.QueryEscape(q.Keyword)
 	logger.Lg.Info("goofish search warm-up", zap.String("url", searchURL))
 	c.session.throttle()
-	if err := chromedp.Run(c.session.tabCtx,
+	if err := c.session.runTab(45*time.Second,
 		chromedp.Navigate(searchURL),
 		chromedp.WaitReady("body", chromedp.ByQuery),
 		chromedp.Sleep(2*time.Second),
@@ -105,54 +106,157 @@ func (c *Collector) Search(ctx context.Context, q collect.Query) ([]collect.Item
 			break
 		}
 	}
-
-	// Search cards usually lack want/browse; fill from item detail mtop.
-	c.enrichEngagement(ctx, all)
 	return all, nil
 }
 
-// enrichEngagement calls mtop.taobao.idle.pc.detail for want/browse/collect.
-// Caps work per scan to avoid hammering the platform.
-func (c *Collector) enrichEngagement(ctx context.Context, items []collect.Item) {
-	const maxEnrich = 30
+// EnrichDetails implements collect.Collector — separate from Search, slow & throttled.
+func (c *Collector) EnrichDetails(ctx context.Context, items []collect.Item) error {
+	if c.session == nil {
+		return ErrBrowser
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	c.session.mu.Lock()
+	defer c.session.mu.Unlock()
+
+	if time.Now().Before(c.session.cooldownUntil) {
+		return fmt.Errorf("%w until %s", ErrRiskControl, c.session.cooldownUntil.Format(time.RFC3339))
+	}
+	if err := c.session.ensureBrowser(c.session.cfg.Headless); err != nil {
+		return err
+	}
+	// Detail mtop needs goofish page with lib.mtop; home is enough.
+	c.session.throttle()
+	if err := c.session.runTab(30*time.Second,
+		chromedp.Navigate(homeURL),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Sleep(1500*time.Millisecond),
+	); err != nil {
+		return fmt.Errorf("%w: detail warm-up: %v", ErrBrowser, err)
+	}
+	c.enrichEngagement(ctx, homeURL, items)
+	return nil
+}
+
+// enrichEngagement calls mtop.taobao.idle.pc.detail for want/browse/desc/images.
+// Caps work per scan; uses a longer gap than search to reduce风控.
+func (c *Collector) enrichEngagement(ctx context.Context, searchURL string, items []collect.Item) {
+	const maxEnrich = 15
 	n := len(items)
 	if n > maxEnrich {
 		n = maxEnrich
 	}
+	revived := false
 	for i := 0; i < n; i++ {
-		select {
-		case <-ctx.Done():
+		if err := ctx.Err(); err != nil {
+			logger.Lg.Info("goofish detail enrich stopped",
+				zap.Error(err), zap.Int("filled", i), zap.Int("total", n))
 			return
-		default:
 		}
-		if items[i].WantCount > 0 && items[i].BrowseCount > 0 {
+		if items[i].Description != "" && items[i].WantCount > 0 {
 			continue
 		}
-		c.session.throttle()
-		want, browse, favor, err := c.fetchItemEngagement(items[i].ItemID)
+		c.session.throttleDetail()
+		detail, err := c.fetchItemDetail(items[i].ItemID)
+		if err != nil && isContextDead(err) {
+			if !revived {
+				nav := searchURL
+				if nav == "" {
+					nav = homeURL
+				}
+				if rerr := c.session.reviveTabLocked(nav); rerr != nil {
+					logger.Lg.Warn("goofish detail enrich aborted (tab dead)",
+						zap.Error(err), zap.NamedError("revive", rerr))
+					return
+				}
+				revived = true
+				detail, err = c.fetchItemDetail(items[i].ItemID)
+			} else {
+				logger.Lg.Warn("goofish detail enrich aborted after revive",
+					zap.String("itemId", items[i].ItemID), zap.Error(err))
+				return
+			}
+		}
 		if err != nil {
-			logger.Lg.Debug("goofish detail enrich skipped",
+			logger.Lg.Warn("goofish detail enrich skipped",
 				zap.String("itemId", items[i].ItemID),
 				zap.Error(err),
 			)
 			continue
 		}
-		if want > 0 {
-			items[i].WantCount = want
-		}
-		if browse > 0 {
-			items[i].BrowseCount = browse
-		}
-		if favor > 0 {
-			items[i].CollectCount = favor
-		}
+		applyItemDetail(&items[i], detail)
 	}
 }
 
-func (c *Collector) fetchItemEngagement(itemID string) (want, browse, favor int, err error) {
+func applyItemDetail(it *collect.Item, d itemDetail) {
+	if d.WantCount > 0 {
+		it.WantCount = d.WantCount
+	}
+	if d.BrowseCount > 0 {
+		it.BrowseCount = d.BrowseCount
+	}
+	if d.CollectCount > 0 {
+		it.CollectCount = d.CollectCount
+	}
+	if d.Title != "" {
+		it.Title = d.Title
+	}
+	if d.Description != "" {
+		it.Description = d.Description
+	}
+	if d.Price > 0 {
+		it.Price = d.Price
+	}
+	if d.OriginalPrice > 0 {
+		it.OriginalPrice = d.OriginalPrice
+	}
+	if d.Condition != "" {
+		it.Condition = d.Condition
+	}
+	if d.Location != "" {
+		it.Location = d.Location
+	}
+	if d.SellerNick != "" {
+		it.SellerNick = d.SellerNick
+	}
+	if d.SellerID != "" {
+		it.SellerID = d.SellerID
+	}
+	if d.ImageURL != "" {
+		it.ImageURL = d.ImageURL
+	}
+	if len(d.ImageURLs) > 0 {
+		it.ImageURLs = d.ImageURLs
+	}
+	if d.Category != "" {
+		it.Category = d.Category
+	}
+	now := time.Now()
+	it.DetailFetchedAt = &now
+}
+
+func isContextDead(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		(err != nil && strings.Contains(err.Error(), "context canceled"))
+}
+
+func (c *Collector) fetchItemDetail(itemID string) (itemDetail, error) {
+	// mtop often rejects with the response object itself (has .ret), not an Error.
 	js := fmt.Sprintf(`
 (() => {
   const itemId = %q;
+  const packFail = (e) => {
+    if (e && (Array.isArray(e.ret) || e.data != null)) return e;
+    let msg = 'unknown';
+    try {
+      if (e == null) msg = 'null';
+      else if (typeof e === 'string') msg = e;
+      else if (typeof e === 'object') msg = e.message || e.msg || (Array.isArray(e.ret) ? e.ret.join(',') : JSON.stringify(e));
+      else msg = String(e);
+    } catch (_) { msg = 'stringify_failed'; }
+    return {ret:['FAIL::' + msg], data:{}};
+  };
   return new Promise((resolve) => {
     const done = (obj) => resolve(JSON.stringify(obj || {}));
     const waitMtop = (deadline) => {
@@ -170,30 +274,27 @@ func (c *Collector) fetchItemEngagement(itemID string) (want, browse, favor int,
       window.lib.mtop.request({
         api: 'mtop.taobao.idle.pc.detail',
         v: '1.0',
-        type: 'get',
+        type: 'GET',
         dataType: 'json',
-        data: { itemId }
-      }).then((resp) => done(resp)).catch((e) => {
-        done({ret:['FAIL::' + String((e && (e.message || e.msg)) || e || 'unknown')], data:{}});
-      });
+        timeout: 20000,
+        data: { itemId: String(itemId), needFlash: false }
+      }).then((resp) => done(resp || {})).catch((e) => done(packFail(e)));
     });
   });
 })()
 `, itemID)
 
 	var result any
-	runCtx, cancel := context.WithTimeout(c.session.tabCtx, 25*time.Second)
-	defer cancel()
-	if err := chromedp.Run(runCtx, chromedp.Evaluate(js, &result, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
+	if err := c.session.runTab(25*time.Second, chromedp.Evaluate(js, &result, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
 		return p.WithAwaitPromise(true)
 	})); err != nil {
-		return 0, 0, 0, err
+		return itemDetail{}, err
 	}
 	raw, err := normalizeEvaluateResult(result)
 	if err != nil {
-		return 0, 0, 0, err
+		return itemDetail{}, err
 	}
-	return parseDetailEngagement(raw)
+	return parseItemDetail(raw)
 }
 
 func (c *Collector) requestSearchPage(ctx context.Context, q collect.Query, page int) ([]byte, error) {
@@ -220,24 +321,31 @@ func (c *Collector) requestSearchPage(ctx context.Context, q collect.Query, page
         done({ret:['FAIL::mtop_unavailable'], data:{}});
         return;
       }
+      const packFail = (e) => {
+        if (e && (Array.isArray(e.ret) || e.data != null)) return e;
+        let msg = 'unknown';
+        try {
+          if (e == null) msg = 'null';
+          else if (typeof e === 'string') msg = e;
+          else if (typeof e === 'object') msg = e.message || e.msg || (Array.isArray(e.ret) ? e.ret.join(',') : JSON.stringify(e));
+          else msg = String(e);
+        } catch (_) { msg = 'stringify_failed'; }
+        return {ret:['FAIL::' + msg], data:{}};
+      };
       window.lib.mtop.request({
         api: 'mtop.taobao.idlemtopsearch.pc.search',
         v: '1.0',
         type: 'post',
         dataType: 'json',
         data: payload
-      }).then((resp) => done(resp)).catch((err) => {
-        done({ret:['FAIL::' + String((err && (err.message || err.msg)) || err || 'unknown')], data:{}});
-      });
+      }).then((resp) => done(resp || {})).catch((err) => done(packFail(err)));
     });
   });
 })()
 `, string(payloadJSON))
 
 	var result any
-	runCtx, cancel := context.WithTimeout(c.session.tabCtx, 45*time.Second)
-	defer cancel()
-	if err := chromedp.Run(runCtx, chromedp.Evaluate(js, &result, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
+	if err := c.session.runTab(45*time.Second, chromedp.Evaluate(js, &result, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
 		return p.WithAwaitPromise(true)
 	})); err != nil {
 		return nil, fmt.Errorf("%w: mtop evaluate: %v", ErrBrowser, err)

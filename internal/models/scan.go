@@ -12,10 +12,11 @@ import (
 
 // ScanRun status.
 const (
-	ScanStatusPending = "pending"
-	ScanStatusRunning = "running"
-	ScanStatusSuccess = "success"
-	ScanStatusFailed  = "failed"
+	ScanStatusPending   = "pending"
+	ScanStatusRunning   = "running"   // fetching search list
+	ScanStatusEnriching = "enriching" // async detail fill
+	ScanStatusSuccess   = "success"
+	ScanStatusFailed    = "failed"
 )
 
 // ScanRun records one Watch scan execution.

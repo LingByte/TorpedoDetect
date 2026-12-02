@@ -12,9 +12,10 @@ import (
 
 // CollectorOptions configures the Goofish collector backend.
 type CollectorOptions struct {
-	ProfileDir   string
-	Headless     bool
-	CallInterval time.Duration
+	ProfileDir     string
+	Headless       bool
+	CallInterval   time.Duration
+	DetailInterval time.Duration
 }
 
 // BuildCollector creates the production Goofish collector and session.
@@ -23,12 +24,16 @@ func BuildCollector(opts CollectorOptions) (collect.Collector, *goofish.Session,
 		opts.ProfileDir = "data/goofish-profile"
 	}
 	if opts.CallInterval <= 0 {
-		opts.CallInterval = 400 * time.Millisecond
+		opts.CallInterval = 800 * time.Millisecond
+	}
+	if opts.DetailInterval <= 0 {
+		opts.DetailInterval = 2500 * time.Millisecond
 	}
 	sess, err := goofish.NewSession(goofish.SessionConfig{
-		ProfileDir:   opts.ProfileDir,
-		Headless:     opts.Headless,
-		CallInterval: opts.CallInterval,
+		ProfileDir:     opts.ProfileDir,
+		Headless:       opts.Headless,
+		CallInterval:   opts.CallInterval,
+		DetailInterval: opts.DetailInterval,
 	})
 	if err != nil {
 		return nil, nil, err

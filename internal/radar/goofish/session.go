@@ -5,12 +5,15 @@ package goofish
 import (
 	"context"
 	"fmt"
+	"math/rand"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/LingByte/TorpedoDetect/pkg/common/logger"
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -26,11 +29,12 @@ const (
 
 // SessionConfig configures the persistent browser profile used for Goofish.
 type SessionConfig struct {
-	ProfileDir   string
-	Headless     bool
-	CallInterval time.Duration
-	UserAgent    string
-	ChromePath   string // optional absolute path; empty = chromedp bundled Chrome
+	ProfileDir     string
+	Headless       bool
+	CallInterval   time.Duration // search mtop gap
+	DetailInterval time.Duration // detail enrich gap (longer)
+	UserAgent      string
+	ChromePath     string // optional absolute path; empty = chromedp bundled Chrome
 }
 
 // Session owns a Chromium profile and serializes Goofish page operations.
@@ -50,11 +54,14 @@ type Session struct {
 	loginCancel context.CancelFunc
 	loginErr    error
 	loginActive bool
+	qrImage     string // data:image/png;base64,... for web UI
+	qrAt        time.Time
+	passport    *passportQRSession
 
 	// Fast path for Status(): avoid relaunching Chrome + navigating home every poll.
-	cachedAccount   Account
-	cachedLoggedIn  bool
-	cachedAt        time.Time
+	cachedAccount  Account
+	cachedLoggedIn bool
+	cachedAt       time.Time
 }
 
 // NewSession prepares a Goofish browser session (lazy start).
@@ -63,7 +70,10 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 		cfg.ProfileDir = "data/goofish-profile"
 	}
 	if cfg.CallInterval <= 0 {
-		cfg.CallInterval = 400 * time.Millisecond
+		cfg.CallInterval = 800 * time.Millisecond
+	}
+	if cfg.DetailInterval <= 0 {
+		cfg.DetailInterval = 2500 * time.Millisecond
 	}
 	if cfg.UserAgent == "" {
 		cfg.UserAgent = desktopUA
@@ -91,6 +101,9 @@ func (s *Session) stopLoginWaiter() {
 		s.loginCancel = nil
 	}
 	s.loginActive = false
+	s.qrImage = ""
+	s.qrAt = time.Time{}
+	s.passport = nil
 }
 
 func (s *Session) closeLocked() {
@@ -111,11 +124,16 @@ func (s *Session) closeLocked() {
 }
 
 func (s *Session) ensureBrowser(headless bool) error {
-	if s.tabCtx != nil {
-		wantVisible := !headless
+	wantVisible := !headless
+	if s.tabCtx != nil && s.tabCtx.Err() == nil {
 		if s.visible == wantVisible {
 			return nil
 		}
+		s.closeLocked()
+	} else if s.allocCtx != nil && s.allocCtx.Err() == nil && s.visible == wantVisible {
+		// chromedp cancels the tab context on the first Run error; revive tab only.
+		return s.reviveTabLocked("")
+	} else if s.tabCtx != nil {
 		s.closeLocked()
 	}
 
@@ -123,7 +141,6 @@ func (s *Session) ensureBrowser(headless bool) error {
 
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.UserDataDir(s.cfg.ProfileDir),
-		chromedp.Flag("headless", headless),
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
 		chromedp.Flag("no-first-run", true),
 		chromedp.Flag("no-default-browser-check", true),
@@ -131,6 +148,12 @@ func (s *Session) ensureBrowser(headless bool) error {
 		chromedp.UserAgent(s.cfg.UserAgent),
 		chromedp.WindowSize(desktopW, desktopH),
 	)
+	if headless {
+		// New headless is quieter; never pop a visible Chrome window for login/scan.
+		opts = append(opts, chromedp.Flag("headless", "new"))
+	} else {
+		opts = append(opts, chromedp.Flag("headless", false))
+	}
 	// Only pin a system browser when explicitly configured.
 	// Auto-using Chrome.app often collides with the user's normal Chrome / SingletonLock.
 	if s.cfg.ChromePath != "" {
@@ -162,6 +185,64 @@ window.chrome = window.chrome || { runtime: {} };
 	return nil
 }
 
+// reviveTabLocked creates a fresh tab on the existing Chrome allocator.
+// chromedp cancels the tab context after any Run error; allocator can stay alive.
+func (s *Session) reviveTabLocked(navigateURL string) error {
+	if s.allocCtx == nil || s.allocCtx.Err() != nil {
+		return fmt.Errorf("%w: chrome allocator gone", ErrBrowser)
+	}
+	if s.tabCancel != nil {
+		s.tabCancel()
+		s.tabCancel = nil
+		s.tabCtx = nil
+	}
+	tabCtx, tabCancel := chromedp.NewContext(s.allocCtx)
+	s.tabCtx = tabCtx
+	s.tabCancel = tabCancel
+	actions := []chromedp.Action{
+		network.Enable(),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			_, err := page.AddScriptToEvaluateOnNewDocument(`
+Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+window.chrome = window.chrome || { runtime: {} };
+`).Do(ctx)
+			return err
+		}),
+	}
+	if navigateURL != "" {
+		actions = append(actions,
+			chromedp.Navigate(navigateURL),
+			chromedp.WaitReady("body", chromedp.ByQuery),
+			chromedp.Sleep(1500*time.Millisecond),
+		)
+	}
+	if err := chromedp.Run(s.tabCtx, actions...); err != nil {
+		s.tabCancel()
+		s.tabCancel = nil
+		s.tabCtx = nil
+		return fmt.Errorf("%w: revive tab: %v", ErrBrowser, err)
+	}
+	return nil
+}
+
+// runTab runs actions on the current tab with a timeout.
+// On failure chromedp cancels tabCtx; we clear it so the next call can revive.
+func (s *Session) runTab(timeout time.Duration, actions ...chromedp.Action) error {
+	if s.tabCtx == nil || s.tabCtx.Err() != nil {
+		if err := s.reviveTabLocked(homeURL); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(s.tabCtx, timeout)
+	defer cancel()
+	err := chromedp.Run(ctx, actions...)
+	if err != nil && (s.tabCtx == nil || s.tabCtx.Err() != nil) {
+		s.tabCancel = nil
+		s.tabCtx = nil
+	}
+	return err
+}
+
 // Status describes login / cooldown state.
 type Status struct {
 	LoggedIn      bool      `json:"loggedIn"`
@@ -170,9 +251,10 @@ type Status struct {
 	Headless      bool      `json:"headless"`
 	CooldownUntil time.Time `json:"cooldownUntil,omitempty"`
 	InCooldown    bool      `json:"inCooldown"`
-	LoginURL      string    `json:"loginUrl,omitempty"`
-	LoginPending  bool      `json:"loginPending"`
-	LoginError    string    `json:"loginError,omitempty"`
+	LoginURL     string `json:"loginUrl,omitempty"`
+	LoginPending bool   `json:"loginPending"`
+	LoginError   string `json:"loginError,omitempty"`
+	QRImage      string `json:"qrImage,omitempty"` // data URL for in-page scan
 }
 
 // Status returns current session status by inspecting cookies.
@@ -183,20 +265,24 @@ func (s *Session) Status(ctx context.Context) (Status, error) {
 
 	s.loginMu.Lock()
 	st.LoginPending = s.loginActive
+	st.QRImage = s.qrImage
 	if s.loginErr != nil {
 		st.LoginError = s.loginErr.Error()
 	}
 	loginPending := s.loginActive
 	s.loginMu.Unlock()
 
-	// During interactive login keep the visible window; do NOT flip to headless.
-	if loginPending || s.visible {
+	// Passport QR pending: do not touch Chrome — just return QR + pending flag.
+	if loginPending {
+		return st, nil
+	}
+	if s.visible {
 		if s.tabCtx == nil {
 			return st, nil
 		}
 		cookies, err := s.readCookies(false)
 		if err != nil {
-			return st, nil // transient; keep pending UI
+			return st, nil
 		}
 		if acc, ok := parseAccountFromCookies(cookies); ok {
 			st.LoggedIn = true
@@ -299,109 +385,213 @@ func (s *Session) readCookies(navigateHome bool) ([]*network.Cookie, error) {
 	return cookies, nil
 }
 
-// StartLoginInteractive opens a visible desktop browser asynchronously and
-// waits for cookie `unb` in the background. Returns immediately so HTTP
-// middleware timeouts do not kill the QR flow.
+// StartLoginInteractive generates a passport QR (HTTP, no Chrome window) for
+// the web UI, then polls until the user confirms on the Xianyu app.
 func (s *Session) StartLoginInteractive(timeout time.Duration) (Status, error) {
 	if timeout <= 0 {
 		timeout = 3 * time.Minute
 	}
 
 	s.stopLoginWaiter()
-
 	s.mu.Lock()
+	s.clearAccountCache()
 	s.closeLocked()
-	if err := s.ensureBrowser(false); err != nil {
-		s.mu.Unlock()
-		return Status{}, err
-	}
-	logger.Lg.Info("goofish desktop login window opened",
-		zap.String("url", homeURL),
-		zap.String("hint", "scan QR / password login in the opened window"),
-	)
-	if err := chromedp.Run(s.tabCtx,
-		chromedp.Navigate(homeURL),
-		chromedp.WaitReady("body", chromedp.ByQuery),
-	); err != nil {
-		s.closeLocked()
-		s.mu.Unlock()
-		return Status{}, fmt.Errorf("%w: navigate home: %v", ErrBrowser, err)
-	}
 	s.mu.Unlock()
+
+	ctx, cancelGen := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancelGen()
+	qr, passport, err := passportStartQR(ctx)
+	if err != nil {
+		return Status{}, fmt.Errorf("获取闲鱼登录二维码失败: %w", err)
+	}
 
 	waitCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	s.loginMu.Lock()
 	s.loginCancel = cancel
 	s.loginActive = true
 	s.loginErr = nil
+	s.qrImage = qr
+	s.qrAt = time.Now()
+	s.passport = passport
 	s.loginMu.Unlock()
 
-	go s.waitLogin(waitCtx, timeout)
+	go s.waitPassportLogin(waitCtx)
 
 	st := s.baseStatus()
 	st.LoginPending = true
-	st.LoginURL = homeURL
+	st.LoginURL = loginPageURL
+	st.QRImage = qr
 	return st, nil
 }
 
-func (s *Session) waitLogin(ctx context.Context, _ time.Duration) {
+func (s *Session) waitPassportLogin(ctx context.Context) {
 	defer func() {
 		s.loginMu.Lock()
 		s.loginActive = false
 		s.loginCancel = nil
+		s.passport = nil
 		s.loginMu.Unlock()
 	}()
 
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
+	lastStatus := ""
 
 	for {
 		select {
 		case <-ctx.Done():
 			s.loginMu.Lock()
 			if ctx.Err() == context.DeadlineExceeded {
-				s.loginErr = fmt.Errorf("login timed out: finish QR/password on %s (need cookie unb)", homeURL)
+				s.loginErr = fmt.Errorf("扫码超时：请在闲鱼 App 扫码并确认（可点刷新二维码重试）")
 			} else {
 				s.loginErr = ctx.Err()
 			}
+			s.qrImage = ""
 			s.loginMu.Unlock()
 			return
 		case <-ticker.C:
 		}
 
-		s.mu.Lock()
-		if s.tabCtx == nil {
-			s.mu.Unlock()
-			s.loginMu.Lock()
-			s.loginErr = fmt.Errorf("login browser closed unexpectedly")
-			s.loginMu.Unlock()
+		s.loginMu.Lock()
+		p := s.passport
+		s.loginMu.Unlock()
+		if p == nil {
 			return
 		}
-		cookies, err := s.readCookies(false)
-		s.mu.Unlock()
-		if err != nil {
-			continue
-		}
-		acc, ok := parseAccountFromCookies(cookies)
-		if !ok {
-			continue
-		}
-		logger.Lg.Info("goofish login detected",
-			zap.String("userId", acc.UserID),
-			zap.String("nick", acc.Nick),
-		)
-		// Switch to configured scan mode with same profile.
-		s.mu.Lock()
-		s.rememberAccount(acc)
-		s.closeLocked()
-		_ = s.ensureBrowser(s.cfg.Headless)
-		s.mu.Unlock()
 
-		s.loginMu.Lock()
-		s.loginErr = nil
-		s.loginMu.Unlock()
-		return
+		res, err := p.poll(ctx)
+		if err != nil {
+			logger.Lg.Debug("passport qr poll", zap.Error(err))
+			continue
+		}
+		if res.Status != lastStatus && res.Status != "" {
+			logger.Lg.Info("passport qr status", zap.String("status", res.Status))
+			lastStatus = res.Status
+		}
+		switch res.Status {
+		case "NEW", "SCANED", "SCANNED", "":
+			continue
+		case "EXPIRED":
+			s.loginMu.Lock()
+			s.loginErr = fmt.Errorf("二维码已过期，请点击「刷新二维码」")
+			s.qrImage = ""
+			s.loginMu.Unlock()
+			return
+		case "CONFIRMED":
+			if res.Token != "" {
+				if err := p.completeLogin(ctx, res.Token); err != nil {
+					logger.Lg.Warn("passport login_token", zap.Error(err))
+				}
+			}
+			if res.IframeRedirectURL != "" {
+				_ = p.followRedirect(ctx, res.IframeRedirectURL)
+			}
+			cookies := p.allCookies()
+			if len(cookies) == 0 {
+				cookies = res.Cookies
+			}
+			hasUnb := false
+			for _, c := range cookies {
+				if c != nil && c.Name == "unb" && c.Value != "" {
+					hasUnb = true
+					break
+				}
+			}
+			if !hasUnb && res.IframeRedirect {
+				s.loginMu.Lock()
+				s.loginErr = fmt.Errorf("账号需要手机验证，请改用官方网页登录完成验证后再试")
+				s.qrImage = ""
+				s.loginMu.Unlock()
+				return
+			}
+			if err := s.applyHTTPCookies(cookies); err != nil {
+				s.loginMu.Lock()
+				s.loginErr = fmt.Errorf("写入登录 Cookie 失败: %v", err)
+				s.qrImage = ""
+				s.loginMu.Unlock()
+				return
+			}
+			s.loginMu.Lock()
+			s.loginErr = nil
+			s.qrImage = ""
+			s.loginMu.Unlock()
+			return
+		default:
+			// ignore unknown
+		}
 	}
+}
+
+func (s *Session) applyHTTPCookies(cookies []*http.Cookie) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureBrowser(true); err != nil {
+		return err
+	}
+	_ = chromedp.Run(s.tabCtx, network.ClearBrowserCookies())
+
+	seen := map[string]struct{}{}
+	for _, c := range cookies {
+		if c == nil || c.Name == "" {
+			continue
+		}
+		key := c.Domain + "|" + c.Name + "|" + c.Path
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		domain := c.Domain
+		if domain == "" {
+			domain = ".goofish.com"
+		}
+		path := c.Path
+		if path == "" {
+			path = "/"
+		}
+		expr := cdp.TimeSinceEpoch(c.Expires)
+		_ = chromedp.Run(s.tabCtx, chromedp.ActionFunc(func(ctx context.Context) error {
+			p := network.SetCookie(c.Name, c.Value).
+				WithDomain(domain).
+				WithPath(path).
+				WithHTTPOnly(c.HttpOnly).
+				WithSecure(c.Secure)
+			if !c.Expires.IsZero() {
+				p = p.WithExpires(&expr)
+			}
+			return p.Do(ctx)
+		}))
+	}
+
+	// Warm homepage so mtop tokens settle in profile.
+	_ = chromedp.Run(s.tabCtx,
+		chromedp.Navigate(homeURL),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Sleep(1500*time.Millisecond),
+	)
+	cookies2, err := s.readCookies(false)
+	if err != nil {
+		return err
+	}
+	acc, ok := parseAccountFromCookies(cookies2)
+	if !ok {
+		// Still accept if unb was in HTTP jar even if chromedp sync lagged.
+		for _, c := range cookies {
+			if c != nil && c.Name == "unb" && c.Value != "" {
+				acc = Account{UserID: c.Value}
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		return fmt.Errorf("扫码已确认，但未拿到账号 cookie unb")
+	}
+	s.rememberAccount(acc)
+	logger.Lg.Info("goofish passport login applied",
+		zap.String("userId", acc.UserID),
+		zap.String("nick", acc.Nick),
+	)
+	return nil
 }
 
 // LoginInteractive is kept for compatibility; prefer StartLoginInteractive.
@@ -451,7 +641,24 @@ func (s *Session) markCooldown(d time.Duration) {
 }
 
 func (s *Session) throttle() {
-	wait := s.cfg.CallInterval - time.Since(s.lastCall)
+	s.throttleFor(s.cfg.CallInterval, 0)
+}
+
+// throttleDetail waits longer with jitter before idle.pc.detail calls.
+func (s *Session) throttleDetail() {
+	base := s.cfg.DetailInterval
+	if base <= 0 {
+		base = 2500 * time.Millisecond
+	}
+	jitter := time.Duration(0)
+	if base > time.Second {
+		jitter = time.Duration(rand.Int63n(int64(base / 2)))
+	}
+	s.throttleFor(base+jitter, 0)
+}
+
+func (s *Session) throttleFor(minGap, _ time.Duration) {
+	wait := minGap - time.Since(s.lastCall)
 	if wait > 0 {
 		time.Sleep(wait)
 	}

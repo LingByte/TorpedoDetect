@@ -45,7 +45,7 @@ func BuildMarketReport(keyword string, listings []models.Listing, bandStep float
 	rep := MarketReport{
 		Keyword:       keyword,
 		SampleSize:    len(listings),
-		GeneratedNote: "机会分 = 想要中位数 / (供给量 + 1)；热度 = 想要×3 + 浏览×0.1 + 收藏",
+		GeneratedNote: "高热榜按 Heat 排序；机会分 = 想要中位数 / (供给量 + 1)；热度 = 想要×3 + 浏览×0.1 + 收藏",
 	}
 	if len(listings) == 0 {
 		return rep

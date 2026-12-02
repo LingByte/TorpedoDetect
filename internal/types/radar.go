@@ -3,6 +3,7 @@
 package types
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -83,43 +84,59 @@ type ListingListRequest struct {
 
 // ListingResponse is the public listing DTO.
 type ListingResponse struct {
-	ID           string     `json:"id"`
-	ItemID       string     `json:"itemId"`
-	Title        string     `json:"title"`
-	Price        float64    `json:"price"`
-	WantCount    int        `json:"wantCount"`
-	BrowseCount  int        `json:"browseCount"`
-	CollectCount int        `json:"collectCount"`
-	Heat         float64    `json:"heat"`
-	Location     string     `json:"location,omitempty"`
-	SellerNick   string     `json:"sellerNick,omitempty"`
-	ImageURL     string     `json:"imageUrl,omitempty"`
-	ItemURL      string     `json:"itemUrl,omitempty"`
-	Keyword      string     `json:"keyword,omitempty"`
-	PublishedAt  *time.Time `json:"publishedAt,omitempty"`
-	LastSeenAt   time.Time  `json:"lastSeenAt"`
-	FirstSeenAt  time.Time  `json:"firstSeenAt"`
+	ID              string     `json:"id"`
+	ItemID          string     `json:"itemId"`
+	Title           string     `json:"title"`
+	Description     string     `json:"description,omitempty"`
+	Price           float64    `json:"price"`
+	OriginalPrice   float64    `json:"originalPrice,omitempty"`
+	WantCount       int        `json:"wantCount"`
+	BrowseCount     int        `json:"browseCount"`
+	CollectCount    int        `json:"collectCount"`
+	Heat            float64    `json:"heat"`
+	Location        string     `json:"location,omitempty"`
+	SellerNick      string     `json:"sellerNick,omitempty"`
+	ImageURL        string     `json:"imageUrl,omitempty"`
+	ImageURLs       []string   `json:"imageUrls,omitempty"`
+	ItemURL         string     `json:"itemUrl,omitempty"`
+	Category        string     `json:"category,omitempty"`
+	ConditionLabel  string     `json:"conditionLabel,omitempty"`
+	Keyword         string     `json:"keyword,omitempty"`
+	PublishedAt     *time.Time `json:"publishedAt,omitempty"`
+	LastSeenAt      time.Time  `json:"lastSeenAt"`
+	FirstSeenAt     time.Time  `json:"firstSeenAt"`
+	DetailFetchedAt *time.Time `json:"detailFetchedAt,omitempty"`
 }
 
 // ToListingResponse maps a model.
 func ToListingResponse(l *models.Listing) ListingResponse {
+	var gallery []string
+	if l.ImageURLs != "" {
+		_ = json.Unmarshal([]byte(l.ImageURLs), &gallery)
+	}
 	return ListingResponse{
-		ID:           fmt.Sprintf("%d", l.ID),
-		ItemID:       l.ItemID,
-		Title:        l.Title,
-		Price:        l.Price,
-		WantCount:    l.WantCount,
-		BrowseCount:  l.BrowseCount,
-		CollectCount: l.CollectCount,
-		Heat:         l.Heat,
-		Location:     l.Location,
-		SellerNick:   l.SellerNick,
-		ImageURL:     l.ImageURL,
-		ItemURL:      l.ItemURL,
-		Keyword:      l.Keyword,
-		PublishedAt:  l.PublishedAt,
-		LastSeenAt:   l.LastSeenAt,
-		FirstSeenAt:  l.FirstSeenAt,
+		ID:              fmt.Sprintf("%d", l.ID),
+		ItemID:          l.ItemID,
+		Title:           l.Title,
+		Description:     l.Description,
+		Price:           l.Price,
+		OriginalPrice:   l.OriginalPrice,
+		WantCount:       l.WantCount,
+		BrowseCount:     l.BrowseCount,
+		CollectCount:    l.CollectCount,
+		Heat:            l.Heat,
+		Location:        l.Location,
+		SellerNick:      l.SellerNick,
+		ImageURL:        l.ImageURL,
+		ImageURLs:       gallery,
+		ItemURL:         l.ItemURL,
+		Category:        l.Category,
+		ConditionLabel:  l.ConditionLabel,
+		Keyword:         l.Keyword,
+		PublishedAt:     l.PublishedAt,
+		LastSeenAt:      l.LastSeenAt,
+		FirstSeenAt:     l.FirstSeenAt,
+		DetailFetchedAt: l.DetailFetchedAt,
 	}
 }
 
@@ -165,4 +182,11 @@ func ToScanRunResponse(r *models.ScanRun) ScanRunResponse {
 type ReportRequest struct {
 	Keyword string `json:"keyword" form:"keyword" binding:"required"`
 	Limit   int    `json:"limit" form:"limit"`
+}
+
+// OpportunityBriefRequest asks for seller-side AI opportunity brief.
+type OpportunityBriefRequest struct {
+	Keyword string `json:"keyword" binding:"required"`
+	Limit   int    `json:"limit"`
+	TopN    int    `json:"topN"`
 }
