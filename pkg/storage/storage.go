@@ -1,27 +1,32 @@
 // Copyright (c) 2026 lingbyte. All rights reserved.
 
-// Package storage wraps ling-base/stores object storage as a package-level singleton.
-//
-// Usage:
-//
-//	// Initialize at startup in main.go
-//	pkgstorage.Init(cfg.Storage)
-//
-//	// Call directly from handler / service
-//	pkgstorage.Write("avatars/photo.jpg", reader)
-//	url := pkgstorage.PublicURL("avatars/photo.jpg")
-//
-// To switch to cloud storage later, add a driver under pkg/common/stores and a case in Init().
+// Package storage wraps object storage as a package-level singleton.
 package storage
 
 import (
 	"fmt"
 	"io"
-	"os"
+	"net/url"
+	"strings"
+	"time"
 
 	"github.com/LingByte/TorpedoDetect/pkg/common/stores"
+	"github.com/LingByte/TorpedoDetect/pkg/common/stores/kodo"
 	"github.com/LingByte/TorpedoDetect/pkg/common/stores/local"
 )
+
+// Options configures the global object storage backend.
+type Options struct {
+	Driver        string // local | kodo | qiniu
+	Root          string // local root dir or cloud bucket
+	Region        string
+	Endpoint      string
+	AccessKey     string
+	SecretKey     string
+	PublicURLBase string
+	MaxFileSize   int64
+	Private       bool
+}
 
 // Package-level singleton.
 var (
@@ -33,37 +38,68 @@ var (
 
 	// PublicURLBase is the public access base URL (empty = use Store.PublicURL() default).
 	PublicURLBase string
+
+	// PrivateBucket indicates downloads require signed URLs.
+	PrivateBucket bool
 )
 
-// Init initializes the object storage singleton from configuration.
-// Default backend is local (local filesystem, zero cloud SDK dependency).
-// Switching drivers requires go get of the corresponding module and adding a case.
+// Init initializes the object storage singleton.
 func Init(driver, root, region, endpoint, accessKey, secretKey, publicURLBase string, maxFileSize int64) error {
+	return InitOptions(Options{
+		Driver:        driver,
+		Root:          root,
+		Region:        region,
+		Endpoint:      endpoint,
+		AccessKey:     accessKey,
+		SecretKey:     secretKey,
+		PublicURLBase: publicURLBase,
+		MaxFileSize:   maxFileSize,
+	})
+}
+
+// InitOptions initializes storage from a structured options value.
+func InitOptions(opt Options) error {
+	driver := strings.ToLower(strings.TrimSpace(opt.Driver))
 	switch driver {
 	case "local", "":
 		Store = local.New(local.Config{
-			Root:       root,
+			Root:       opt.Root,
 			NewDirPerm: 0755,
 		})
-	// ── Additional backends require go get of the corresponding module ──
-	// case "s3":
-	//     Store = s3.New(s3.Config{Bucket: root, Region: region, AccessKey: accessKey, SecretKey: secretKey, Endpoint: endpoint})
-	// case "oss":
-	//     Store = oss.New(oss.Config{Bucket: root, Region: region, AccessKey: accessKey, SecretKey: secretKey})
-	// case "cos":
-	//     Store = cos.New(cos.Config{Bucket: root, Region: region, SecretID: accessKey, SecretKey: secretKey})
-	// case "minio":
-	//     Store = minio.New(minio.Config{Bucket: root, Endpoint: endpoint, AccessKey: accessKey, SecretKey: secretKey})
+		PrivateBucket = false
+	case "kodo", "qiniu":
+		if opt.AccessKey == "" || opt.SecretKey == "" {
+			return fmt.Errorf("kodo/qiniu storage requires accessKey/secretKey (set QINIU_ACCESS_KEY / QINIU_SECRET_KEY in .env)")
+		}
+		domain := opt.PublicURLBase
+		if domain == "" {
+			domain = opt.Endpoint
+		}
+		s, err := kodo.New(kodo.Config{
+			AccessKey: opt.AccessKey,
+			SecretKey: opt.SecretKey,
+			Bucket:    opt.Root,
+			Region:    opt.Region,
+			Domain:    domain,
+			Private:   opt.Private,
+			UseHTTPS:  strings.HasPrefix(domain, "https://"),
+		})
+		if err != nil {
+			return err
+		}
+		Store = s
+		PrivateBucket = opt.Private
+		if opt.PublicURLBase == "" {
+			opt.PublicURLBase = s.Domain()
+		}
 	default:
-		return fmt.Errorf("unsupported storage driver: %s (go get the corresponding module first)", driver)
+		return fmt.Errorf("unsupported storage driver: %s", opt.Driver)
 	}
 
-	MaxFileSize = maxFileSize
-	PublicURLBase = publicURLBase
+	MaxFileSize = opt.MaxFileSize
+	PublicURLBase = strings.TrimRight(opt.PublicURLBase, "/")
 	return nil
 }
-
-// Convenience methods — operate on the global Store
 
 // Write stores the content from reader to the given key.
 func Write(key string, r io.Reader) error {
@@ -97,20 +133,89 @@ func Exists(key string) (bool, error) {
 	return Store.Exists(key)
 }
 
-// PublicURL returns the public access URL for the given key.
-// If PublicURLBase is set, it returns PublicURLBase/key; otherwise Store.PublicURL().
+// PublicURL returns the stable (unsigned) access URL for the given key.
 func PublicURL(key string) string {
 	if Store == nil {
 		return ""
 	}
+	key = strings.TrimPrefix(key, "/")
 	if PublicURLBase != "" {
 		return PublicURLBase + "/" + key
 	}
 	return Store.PublicURL(key)
 }
 
+// AccessURL returns a client-usable URL for a stored key or already-absolute URL.
+// Private buckets get a short-lived signed URL; others are returned as-is / public.
+func AccessURL(keyOrURL string) string {
+	keyOrURL = strings.TrimSpace(keyOrURL)
+	if keyOrURL == "" || Store == nil {
+		return keyOrURL
+	}
+	key, ok := ObjectKey(keyOrURL)
+	if !ok {
+		return keyOrURL
+	}
+	if PrivateBucket {
+		if u, err := stores.SignedURL(Store, key, time.Hour); err == nil && u != "" {
+			return u
+		}
+	}
+	return PublicURL(key)
+}
+
+// ObjectKey extracts a storage object key from a key or our CDN URL.
+func ObjectKey(keyOrURL string) (string, bool) {
+	keyOrURL = strings.TrimSpace(keyOrURL)
+	if keyOrURL == "" {
+		return "", false
+	}
+	if !strings.Contains(keyOrURL, "://") {
+		return strings.TrimPrefix(keyOrURL, "/"), true
+	}
+	base := PublicURLBase
+	if base == "" {
+		if k, ok := Store.(*kodo.Store); ok {
+			base = k.Domain()
+		}
+	}
+	if base == "" {
+		return "", false
+	}
+	if !strings.HasPrefix(keyOrURL, base+"/") && keyOrURL != base {
+		// also accept http↔https swap
+		alt := base
+		if strings.HasPrefix(base, "https://") {
+			alt = "http://" + strings.TrimPrefix(base, "https://")
+		} else if strings.HasPrefix(base, "http://") {
+			alt = "https://" + strings.TrimPrefix(base, "http://")
+		}
+		if !strings.HasPrefix(keyOrURL, alt+"/") {
+			return "", false
+		}
+		base = alt
+	}
+	u, err := url.Parse(keyOrURL)
+	if err != nil {
+		return "", false
+	}
+	key := strings.TrimPrefix(u.Path, "/")
+	if key == "" {
+		return "", false
+	}
+	return key, true
+}
+
+// OwnsURL reports whether u points at our configured object storage domain.
+func OwnsURL(u string) bool {
+	if !strings.Contains(u, "://") {
+		return false
+	}
+	_, ok := ObjectKey(u)
+	return ok
+}
+
 // CheckFileSize validates that the file size is within the allowed limit.
-// maxSize of 0 means unlimited.
 func CheckFileSize(size int64) error {
 	if MaxFileSize > 0 && size > MaxFileSize {
 		return fmt.Errorf("file size %d exceeds limit %d", size, MaxFileSize)
@@ -118,9 +223,7 @@ func CheckFileSize(size int64) error {
 	return nil
 }
 
-// Close releases resources (local backend needs no cleanup; kept for cloud backend compatibility).
+// Close releases resources.
 func Close() error {
-	// local backend needs no close; cloud backends with Close methods can be called here
-	_ = os.Stdout // avoid unused import warning (when no cloud backend is integrated)
 	return nil
 }
