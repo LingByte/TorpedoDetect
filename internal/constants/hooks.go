@@ -10,7 +10,6 @@ const (
 	// role-permission assignments (RBAC only).
 	HookSeedRBAC = "seed-rbac"
 
-	// HookRegisterListeners connects all signal event listeners to
-	// the process-wide common.Sig() bus.
+	// HookRegisterListeners connects domain handlers to the ling-base eventbus.
 	HookRegisterListeners = "register-listeners"
 )

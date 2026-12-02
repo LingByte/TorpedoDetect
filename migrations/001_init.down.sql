@@ -1,4 +1,2 @@
--- TorpedoDetect rollback initial migration
--- Drop all tables
--- Warning: this will lose data, confirm before running
-DROP TABLE IF EXISTS `users`;
+-- No-op (radar tables dropped in 002_radar.down.sql)
+SELECT 1;

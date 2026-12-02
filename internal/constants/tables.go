@@ -4,7 +4,6 @@ package constants
 
 // Database table names.
 const (
-	TableUsers     = "users"
 	TableWatches   = "radar_watches"
 	TableListings  = "radar_listings"
 	TableSnapshots = "radar_snapshots"
