@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/LingByte/TorpedoDetect/internal/models"
+	"github.com/LingByte/TorpedoDetect/internal/radar"
 	"github.com/LingByte/TorpedoDetect/internal/radar/goofish"
+	"github.com/LingByte/TorpedoDetect/internal/service/crawler/watch"
 	"github.com/LingByte/TorpedoDetect/internal/types"
 	"github.com/LingByte/TorpedoDetect/pkg/common/response"
 	respgin "github.com/LingByte/TorpedoDetect/pkg/common/response/gin"
@@ -202,8 +204,8 @@ func (h *Handlers) ScanWatch(c *gin.Context) {
 		respgin.FailWithCode(c, response.CodeBadRequest, err.Error(), nil)
 		return
 	}
-	if h.radar == nil {
-		respgin.FailWithCode(c, response.CodeInternal, "radar service not ready", nil)
+	if h.scans == nil {
+		respgin.FailWithCode(c, response.CodeInternal, "scan service not ready", nil)
 		return
 	}
 	// Fail fast with UI-friendly copy before queuing a doomed job.
@@ -219,10 +221,19 @@ func (h *Handlers) ScanWatch(c *gin.Context) {
 		}
 		lease.Release()
 	}
-	run, err := h.radar.StartWatchScan(c.Request.Context(), id)
+	run, err := h.scans.StartWatchScan(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			respgin.FailWithCode(c, response.CodeNotFound, "关注不存在（ID 可能已失效，请刷新关注列表后重试）", nil)
+			return
+		}
+		if errors.Is(err, watch.ErrPoolFull) {
+			c.JSON(429, gin.H{
+				"code":  response.CodeNumRateLimited,
+				"msg":   err.Error(),
+				"error": string(response.CodeRateLimited),
+				"data":  nil,
+			})
 			return
 		}
 		respgin.FailWithCode(c, response.CodeInternal, goofish.UserMessage(err), nil)
@@ -243,11 +254,11 @@ func (h *Handlers) GetScanRun(c *gin.Context) {
 		respgin.FailWithCode(c, response.CodeBadRequest, err.Error(), nil)
 		return
 	}
-	if h.radar == nil {
-		respgin.FailWithCode(c, response.CodeInternal, "radar service not ready", nil)
+	if h.scans == nil {
+		respgin.FailWithCode(c, response.CodeInternal, "scan service not ready", nil)
 		return
 	}
-	run, err := h.radar.GetScanRun(c.Request.Context(), id)
+	run, err := h.scans.GetScanRun(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			respgin.FailWithCode(c, response.CodeNotFound, "扫描记录不存在", nil)
@@ -376,17 +387,19 @@ func (h *Handlers) OpportunityBrief(c *gin.Context) {
 	respgin.Success(c, out)
 }
 
-// RadarStatus returns collector backend info.
+// RadarStatus returns collector backend info plus pool health.
 func (h *Handlers) RadarStatus(c *gin.Context) {
-	name := "goofish"
-	if h.radar != nil {
-		name = h.radar.CollectorName()
-	}
-	respgin.Success(c, gin.H{
-		"collector": name,
+	out := gin.H{
+		"collector": "goofish",
 		"mode":      "production",
 		"note":      "页面驱动 mtop 搜索；请先完成扫码登录再扫描",
-	})
+	}
+	if h.scans != nil {
+		for k, v := range h.scans.HealthSnapshot() {
+			out[k] = v
+		}
+	}
+	respgin.Success(c, out)
 }
 
 // GetGoofishSession is a legacy alias for the first/default pool session.
@@ -402,7 +415,7 @@ func (h *Handlers) GetGoofishSession(c *gin.Context) {
 		return
 	}
 	_, _ = h.sessions.RefreshLoginCache(row.ID)
-	respgin.Success(c, sessionStatusJSON(row.ID, row, st))
+	respgin.Success(c, sessionStatusJSON(row.ID, row, st, h.sessions.SlotAvailable(row.ID)))
 }
 
 // ProbeGoofishDetail calls idle.pc.detail once for debugging (returns parsed fields / error).

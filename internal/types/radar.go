@@ -109,6 +109,7 @@ type ListingResponse struct {
 	Category        string     `json:"category,omitempty"`
 	ConditionLabel  string     `json:"conditionLabel,omitempty"`
 	Keyword         string     `json:"keyword,omitempty"`
+	Status          string     `json:"status,omitempty"`
 	PublishedAt     *time.Time `json:"publishedAt,omitempty"`
 	LastSeenAt      time.Time  `json:"lastSeenAt"`
 	FirstSeenAt     time.Time  `json:"firstSeenAt"`
@@ -143,6 +144,7 @@ func ToListingResponse(l *models.Listing) ListingResponse {
 		Category:        l.Category,
 		ConditionLabel:  l.ConditionLabel,
 		Keyword:         l.Keyword,
+		Status:          l.Status,
 		PublishedAt:     l.PublishedAt,
 		LastSeenAt:      l.LastSeenAt,
 		FirstSeenAt:     l.FirstSeenAt,
@@ -235,6 +237,7 @@ type MerchantEventResponse struct {
 	SellerID   string    `json:"sellerId"`
 	ItemID     string    `json:"itemId"`
 	Event      string    `json:"event"`
+	Payload    string    `json:"payload,omitempty"`
 	OccurredAt time.Time `json:"occurredAt"`
 }
 
@@ -245,6 +248,7 @@ func ToMerchantEventResponse(e *models.MerchantEvent) MerchantEventResponse {
 		SellerID:   e.SellerID,
 		ItemID:     e.ItemID,
 		Event:      e.Event,
+		Payload:    e.Payload,
 		OccurredAt: e.OccurredAt,
 	}
 }

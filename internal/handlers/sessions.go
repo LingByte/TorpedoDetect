@@ -31,13 +31,16 @@ func (h *Handlers) defaultSession() (*models.RadarSession, *goofish.Session, err
 	return &row, sess, nil
 }
 
-func sessionStatusJSON(id uint, row *models.RadarSession, st goofish.Status) gin.H {
+func sessionStatusJSON(id uint, row *models.RadarSession, st goofish.Status, poolAvailable bool) gin.H {
+	now := time.Now()
 	inCooldown := st.InCooldown
-	if row != nil && row.InCooldown(time.Now()) {
+	if row != nil && row.InCooldown(now) {
 		inCooldown = true
 	}
 	needVerify := st.NeedVerify
 	verifyURL := st.VerifyURL
+	loggedIn := st.LoggedIn
+	enabled := rowEnabled(row)
 	if row != nil {
 		if row.NeedVerify {
 			needVerify = true
@@ -45,13 +48,17 @@ func sessionStatusJSON(id uint, row *models.RadarSession, st goofish.Status) gin
 		if row.VerifyURL != "" {
 			verifyURL = row.VerifyURL
 		}
+		if row.LoggedIn {
+			loggedIn = true
+		}
 	}
+	available := poolAvailable && enabled && loggedIn && !needVerify && !inCooldown
 	return gin.H{
 		"id":            fmt.Sprintf("%d", id),
 		"name":          rowName(row),
-		"available":     true,
-		"enabled":       rowEnabled(row),
-		"loggedIn":      st.LoggedIn,
+		"available":     available,
+		"enabled":       enabled,
+		"loggedIn":      loggedIn,
 		"userId":        st.Account.UserID,
 		"nick":          st.Account.Nick,
 		"profileDir":    st.ProfileDir,
@@ -101,7 +108,8 @@ func (h *Handlers) ListSessions(c *gin.Context) {
 		}
 		st, _ := sess.Status(c.Request.Context())
 		_, _ = h.sessions.RefreshLoginCache(row.ID)
-		out = append(out, sessionStatusJSON(row.ID, &row, st))
+		avail := h.sessions.SlotAvailable(row.ID)
+		out = append(out, sessionStatusJSON(row.ID, &row, st, avail))
 	}
 	respgin.Success(c, response.NewPage(out, int64(len(out)), 1, len(out)+1))
 }
@@ -129,7 +137,7 @@ func (h *Handlers) GetSession(c *gin.Context) {
 		return
 	}
 	_, _ = h.sessions.RefreshLoginCache(id)
-	respgin.Success(c, sessionStatusJSON(id, row, st))
+	respgin.Success(c, sessionStatusJSON(id, row, st, h.sessions.SlotAvailable(id)))
 }
 
 // CreateSession adds a new browser profile slot.
@@ -147,12 +155,16 @@ func (h *Handlers) CreateSession(c *gin.Context) {
 		respgin.FailWithCode(c, response.CodeInternal, err.Error(), nil)
 		return
 	}
+	if h.scans != nil {
+		h.scans.SyncWorkers()
+	}
 	respgin.Success(c, gin.H{
 		"id":         fmt.Sprintf("%d", row.ID),
 		"name":       row.Name,
 		"profileDir": row.ProfileDir,
 		"enabled":    row.Enabled,
 		"loggedIn":   false,
+		"available":  false,
 	})
 }
 
@@ -181,6 +193,9 @@ func (h *Handlers) UpdateSession(c *gin.Context) {
 			respgin.FailWithCode(c, response.CodeInternal, err.Error(), nil)
 			return
 		}
+		if h.scans != nil {
+			h.scans.SyncWorkers()
+		}
 	}
 	if body.Name != nil && h.db != nil {
 		_ = h.db.Model(&models.RadarSession{}).Where("id = ?", id).Update("name", *body.Name).Error
@@ -191,7 +206,7 @@ func (h *Handlers) UpdateSession(c *gin.Context) {
 		return
 	}
 	st, _ := sess.Status(c.Request.Context())
-	respgin.Success(c, sessionStatusJSON(id, row, st))
+	respgin.Success(c, sessionStatusJSON(id, row, st, h.sessions.SlotAvailable(id)))
 }
 
 // LoginSession starts QR login for a pool session.
@@ -252,7 +267,7 @@ func (h *Handlers) ResumeSession(c *gin.Context) {
 	}
 	row, sess, _ := h.sessions.Get(id)
 	st, _ := sess.Status(c.Request.Context())
-	respgin.Success(c, sessionStatusJSON(id, row, st))
+	respgin.Success(c, sessionStatusJSON(id, row, st, h.sessions.SlotAvailable(id)))
 }
 
 // DeleteSession removes a pool slot.
@@ -270,6 +285,9 @@ func (h *Handlers) DeleteSession(c *gin.Context) {
 	if err := h.sessions.Delete(id, true); err != nil {
 		respgin.FailWithCode(c, response.CodeInternal, err.Error(), nil)
 		return
+	}
+	if h.scans != nil {
+		h.scans.SyncWorkers()
 	}
 	respgin.Success(c, gin.H{"deleted": true})
 }

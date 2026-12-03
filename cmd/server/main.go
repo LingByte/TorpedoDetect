@@ -16,8 +16,13 @@ import (
 	"github.com/LingByte/TorpedoDetect/internal/listeners"
 	localmw "github.com/LingByte/TorpedoDetect/internal/middlewares"
 	"github.com/LingByte/TorpedoDetect/internal/models"
+	"github.com/LingByte/TorpedoDetect/internal/notify"
 	"github.com/LingByte/TorpedoDetect/internal/radar"
 	"github.com/LingByte/TorpedoDetect/internal/radar/goofish"
+	"github.com/LingByte/TorpedoDetect/internal/service/crawler"
+	cgf "github.com/LingByte/TorpedoDetect/internal/service/crawler/goofish"
+	"github.com/LingByte/TorpedoDetect/internal/service/crawler/radarstore"
+	"github.com/LingByte/TorpedoDetect/internal/service/crawler/watch"
 	"github.com/LingByte/TorpedoDetect/pkg/apidocs"
 	"github.com/LingByte/TorpedoDetect/pkg/bootstrap"
 	pkgcache "github.com/LingByte/TorpedoDetect/pkg/cache"
@@ -126,6 +131,11 @@ func main() {
 		} else if n > 0 {
 			logger.Lg.Info("merchant backfill from listings", zap.Int("touched", n))
 		}
+		if n, err := models.ReconcileNickMerchants(db); err != nil {
+			logger.Lg.Warn("merchant nick reconcile failed", zap.Error(err))
+		} else if n > 0 {
+			logger.Lg.Info("merchant nick→id merged", zap.Int("merged", n))
+		}
 		if cfg.App.Environment == "dev" || cfg.App.Environment == "test" {
 			appOpts = append(appOpts, bootstrap.WithAutoMigrate(db, migrateModels...))
 		}
@@ -142,7 +152,7 @@ func main() {
 			DetailInterval: detailInterval,
 		})
 		if err != nil {
-			logger.Lg.Error("failed to init goofish session pool", zap.Error(err))
+			logger.Lg.Error("failed to init goofish session pool (headless chrome required)", zap.Error(err))
 			os.Exit(1)
 		}
 	}
@@ -205,14 +215,59 @@ func main() {
 	)
 
 	app := bootstrap.New(info.Name, appOpts...)
-	radarSvc := radar.NewService(db, sessionPool, app.Events(), radar.ServiceOptions{
-		Workers:      cfg.Radar.ScanWorkers,
-		QueueSize:    cfg.Radar.ScanQueueSize,
-		MaxEnrich:    cfg.Radar.MaxEnrich,
+	radarSvc := radar.NewService(db) // reports / AI only
+
+	listingStore := radarstore.New(radarstore.Options{
+		DB:           db,
+		Events:       app.Events(),
 		MirrorImages: cfg.Storage.MirrorImages,
+		DelistMisses: cfg.Radar.DelistMisses,
+	})
+	workers := cfg.Radar.ScanWorkers
+	if workers < 1 {
+		workers = 1
+	}
+	if sessionPool != nil {
+		if n := sessionPool.CountEnabled(); n > 0 && workers > n {
+			workers = n
+		}
+	}
+	stack := cgf.NewStackFromPoolDB(sessionPool, db)
+	crawlDeps := stack.CrawlDeps()
+	crawlDeps.Store = listingStore
+
+	scanSvc := watch.New(watch.Options{
+		DB:         db,
+		Sessions:   sessionPool,
+		Events:     app.Events(),
+		Store:      listingStore,
+		CrawlDeps:  crawlDeps,
+		MaxEnrich:  cfg.Radar.MaxEnrich,
+		MaxWorkers: cfg.Radar.ScanWorkers,
+	})
+	crawlSvc := crawler.New(crawler.Options{
+		Workers:   workers,
+		QueueSize: cfg.Radar.ScanQueueSize,
+	}, crawler.Deps{
+		DB:       db,
+		Sessions: stack.Sessions,
+		Fetcher:  stack.Fetcher,
+		Parser:   stack.Parser,
+		Risk:     crawlDeps.Risk,
+		Store:    listingStore,
+		Handler:  scanSvc.Handler(),
+	})
+	scanSvc.BindCrawler(crawlSvc)
+
+	notifyTimeout, _ := time.ParseDuration(cfg.Notify.Timeout)
+	webhook := notify.NewWebhook(notify.WebhookConfig{
+		Enabled: cfg.Notify.Enabled,
+		URL:     cfg.Notify.WebhookURL,
+		Timeout: notifyTimeout,
+		Events:  cfg.Notify.Events,
 	})
 	app.AddInitHook(constants.HookRegisterListeners, func(ctx context.Context) error {
-		listeners.Register(app.Events())
+		listeners.Register(app.Events(), webhook)
 		return nil
 	})
 
@@ -222,16 +277,15 @@ func main() {
 		cfg:         cfg,
 		db:          db,
 		radar:       radarSvc,
+		scans:       scanSvc,
 		sessions:    sessionPool,
 		events:      app.Events(),
 		i18nManager: i18nManager,
 	})
 	// Register cache as a lifecycle component (graceful shutdown)
 	app.Register("cache", &cacheComponent{})
-	// Bounded scan worker pool (replaces unbounded go func per scan)
-	app.Register("radar-scan-pool", &radarScanPoolComponent{radar: radarSvc})
-	// Periodic due-watch scanner (enqueues into the pool)
-	app.Register("radar-scheduler", &radarSchedulerComponent{radar: radarSvc, every: 30 * time.Second})
+	app.Register("crawler-workpool", &crawlerComponent{crawl: crawlSvc, scans: scanSvc})
+	app.Register("watch-scheduler", &watchSchedulerComponent{scans: scanSvc, every: 30 * time.Second})
 	if sessionPool != nil {
 		app.Register("goofish-session-pool", &goofishPoolComponent{pool: sessionPool})
 	}
@@ -250,6 +304,7 @@ type httpServerComponent struct {
 	cfg         *configs.Config
 	db          *gorm.DB
 	radar       *radar.Service
+	scans       *watch.Service
 	sessions    *goofish.Pool
 	events      eventbus.Bus
 	server      *http.Server
@@ -269,35 +324,51 @@ func (c *goofishPoolComponent) Stop(ctx context.Context) error {
 }
 func (c *goofishPoolComponent) IsRunning() bool { return c.pool != nil }
 
-type radarScanPoolComponent struct {
-	radar   *radar.Service
+type crawlerComponent struct {
+	crawl   *crawler.Service
+	scans   *watch.Service
 	running bool
 }
 
-func (c *radarScanPoolComponent) Start(ctx context.Context) error {
-	if c.radar == nil {
+func (c *crawlerComponent) Start(ctx context.Context) error {
+	if c.crawl == nil {
 		return nil
 	}
-	c.radar.Start()
+	if c.scans != nil {
+		c.scans.FailOrphanedScans(ctx, "服务重启：扫描任务中断")
+	}
+	if err := c.crawl.Start(ctx); err != nil {
+		return err
+	}
+	if c.scans != nil {
+		c.scans.SyncWorkers()
+	}
 	c.running = true
-	w, q, cap := c.radar.PoolStats()
-	logger.Lg.Info("radar scan pool ready", zap.Int("workers", w), zap.Int("queued", q), zap.Int("capacity", cap))
+	h := c.crawl.Health()
+	logger.Lg.Info("crawler workpool ready",
+		zap.Int("workers", h.Workers),
+		zap.Int("queued", h.QueueLen),
+		zap.Int("capacity", h.QueueCap),
+	)
 	return nil
 }
 
-func (c *radarScanPoolComponent) Stop(ctx context.Context) error {
-	if c.radar == nil {
+func (c *crawlerComponent) Stop(ctx context.Context) error {
+	if c.crawl == nil {
 		return nil
 	}
-	err := c.radar.Stop(ctx)
+	if c.scans != nil {
+		c.scans.FailOrphanedScans(ctx, "服务关闭：扫描未完成")
+	}
+	err := c.crawl.Stop()
 	c.running = false
 	return err
 }
 
-func (c *radarScanPoolComponent) IsRunning() bool { return c.running }
+func (c *crawlerComponent) IsRunning() bool { return c.running }
 
-type radarSchedulerComponent struct {
-	radar  *radar.Service
+type watchSchedulerComponent struct {
+	scans  *watch.Service
 	every  time.Duration
 	stopCh chan struct{}
 	doneCh chan struct{}
@@ -342,7 +413,7 @@ func (c *httpServerComponent) Start(ctx context.Context) error {
 	})
 
 	// Create handlers and register routes (humax.Group: Gin + OpenAPI docs)
-	h := handlers.New(c.cfg, *c.info, c.db, c.radar, c.sessions, c.events)
+	h := handlers.New(c.cfg, *c.info, c.db, c.radar, c.scans, c.sessions, c.events)
 	h.Register(r, api)
 
 	// Embedded SPA (built from web/ via vite). Must register after API routes.
@@ -384,8 +455,8 @@ func (c *httpServerComponent) IsRunning() bool {
 	return c.server != nil
 }
 
-func (c *radarSchedulerComponent) Start(ctx context.Context) error {
-	if c.radar == nil {
+func (c *watchSchedulerComponent) Start(ctx context.Context) error {
+	if c.scans == nil {
 		return nil
 	}
 	if c.every <= 0 {
@@ -402,22 +473,22 @@ func (c *radarSchedulerComponent) Start(ctx context.Context) error {
 			case <-c.stopCh:
 				return
 			case <-ticker.C:
-				n, err := c.radar.ScanDueWatches(context.Background(), 3)
+				n, err := c.scans.ScanDueWatches(context.Background(), 3)
 				if err != nil {
-					logger.Lg.Warn("radar due scan failed", zap.Error(err))
+					logger.Lg.Warn("watch due scan failed", zap.Error(err))
 					continue
 				}
 				if n > 0 {
-					logger.Lg.Info("radar due scans completed", zap.Int("count", n))
+					logger.Lg.Info("watch due scans enqueued", zap.Int("count", n))
 				}
 			}
 		}
 	}()
-	logger.Lg.Info("radar scheduler started", zap.Duration("every", c.every))
+	logger.Lg.Info("watch scheduler started", zap.Duration("every", c.every))
 	return nil
 }
 
-func (c *radarSchedulerComponent) Stop(ctx context.Context) error {
+func (c *watchSchedulerComponent) Stop(ctx context.Context) error {
 	if c.stopCh == nil {
 		return nil
 	}
@@ -429,6 +500,6 @@ func (c *radarSchedulerComponent) Stop(ctx context.Context) error {
 	return nil
 }
 
-func (c *radarSchedulerComponent) IsRunning() bool {
+func (c *watchSchedulerComponent) IsRunning() bool {
 	return c.stopCh != nil
 }

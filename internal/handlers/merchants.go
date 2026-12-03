@@ -3,6 +3,8 @@
 package handlers
 
 import (
+	"strings"
+
 	"github.com/LingByte/TorpedoDetect/internal/models"
 	"github.com/LingByte/TorpedoDetect/internal/types"
 	"github.com/LingByte/TorpedoDetect/pkg/common/response"
@@ -78,7 +80,18 @@ func (h *Handlers) ListMerchantListings(c *gin.Context) {
 		respgin.Success(c, response.NewPage([]types.ListingResponse{}, 0, page, size))
 		return
 	}
-	q := h.db.WithContext(c.Request.Context()).Model(&models.Listing{}).Where("seller_id = ?", sellerID)
+	db := h.db.WithContext(c.Request.Context())
+	m, _ := models.Merchant{}.FindBySellerID(db, sellerID)
+	q := db.Model(&models.Listing{})
+	switch {
+	case m != nil && m.Nick != "":
+		q = q.Where("seller_id = ? OR seller_id = ? OR seller_nick = ?", m.SellerID, models.NickKey(m.Nick), m.Nick)
+	case models.IsNickKey(sellerID):
+		nick := strings.TrimPrefix(sellerID, "nick:")
+		q = q.Where("seller_id = ? OR seller_nick = ?", sellerID, nick)
+	default:
+		q = q.Where("seller_id = ?", sellerID)
+	}
 	var total int64
 	_ = q.Count(&total).Error
 	var rows []models.Listing
