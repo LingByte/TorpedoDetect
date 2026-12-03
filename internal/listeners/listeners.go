@@ -6,13 +6,14 @@ import (
 	"context"
 
 	"github.com/LingByte/TorpedoDetect/internal/constants"
+	"github.com/LingByte/TorpedoDetect/internal/notify"
 	"github.com/LingByte/TorpedoDetect/pkg/common/eventbus"
 	"github.com/LingByte/TorpedoDetect/pkg/common/logger"
 	"go.uber.org/zap"
 )
 
 // Register wires domain side-effect handlers onto the application event bus.
-func Register(bus eventbus.Bus) {
+func Register(bus eventbus.Bus, hook *notify.Webhook) {
 	if bus == nil {
 		return
 	}
@@ -21,6 +22,11 @@ func Register(bus eventbus.Bus) {
 	bus.Subscribe(constants.EventRadarScanEnriching, onRadarScanEnriching)
 	bus.Subscribe(constants.EventRadarScanFinished, onRadarScanFinished)
 	bus.Subscribe(constants.EventRadarScanFailed, onRadarScanFailed)
+	bus.Subscribe(constants.EventRadarMerchantActivity, onRadarMerchantActivity)
+	if hook != nil && hook.Enabled() {
+		bus.Subscribe(constants.EventRadarMerchantActivity, hook.HandleEvent)
+		logger.Lg.Info("notify webhook subscribed for merchant activity")
+	}
 	logger.Lg.Info("eventbus listeners registered")
 }
 
@@ -72,5 +78,18 @@ func onRadarScanFailed(_ context.Context, e *eventbus.Event) error {
 		fields = append(fields, zap.Any("cause", cause))
 	}
 	logger.Lg.Warn("radar scan failed", fields...)
+	return nil
+}
+
+func onRadarMerchantActivity(_ context.Context, e *eventbus.Event) error {
+	p, _ := e.Payload.(map[string]any)
+	logger.Lg.Info("merchant activity",
+		zap.Any("event", p["event"]),
+		zap.Any("sellerId", p["sellerId"]),
+		zap.Any("itemId", p["itemId"]),
+		zap.Any("nick", p["nick"]),
+		zap.Any("title", p["title"]),
+		zap.Any("price", p["price"]),
+	)
 	return nil
 }

@@ -78,8 +78,8 @@ storage:
   root: seadrama           # bucket name (QINIU_BUCKET)
   region: huanan           # QINIU_REGION
   endpoint: ""
-  accessKey: "LMAHbl4_wT8WdZcUiddUrxwpyt6OnETurVuASquK"            # QINIU_ACCESS_KEY
-  secretKey: "m7yA3l1ea_f1rCUtIPvNBZIK-9NNo05A4-HK6vu9"            # QINIU_SECRET_KEY
+  accessKey: ""            # set via QINIU_ACCESS_KEY / APP_STORAGE_ACCESS_KEY — never commit
+  secretKey: ""            # set via QINIU_SECRET_KEY / APP_STORAGE_SECRET_KEY — never commit
   publicUrlBase: https://soul.lingecho.com  # QINIU_DOMAIN
   private: true            # QINIU_PRIVATE
   mirrorImages: true       # download goofish images → object storage on scan
@@ -122,6 +122,15 @@ radar:
   scanQueueSize: 32               # hard queue capacity (reject when full)
   maxEnrich: 30                   # max listings to detail-enrich per scan
   debugDetail: true               # enable GET /api/v1/radar/debug/detail
+  delistMisses: 2                 # keyword scans without sighting → delisted event
+
+# Merchant activity push (new_listing / price_drop / delisted)
+# Env: APP_NOTIFY_WEBHOOK_URL / NOTIFY_WEBHOOK_URL enables automatically
+notify:
+  enabled: false
+  webhookURL: ""                  # POST JSON activity payload
+  timeout: 5s
+  events: []                      # empty = all; or [new_listing, price_drop, delisted]
 
 # OpenAI-compatible chat for OpportunityBrief (seller-side)
 # Env overrides: APP_AI_ENABLED / APP_AI_BASE_URL / APP_AI_API_KEY / APP_AI_MODEL

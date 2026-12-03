@@ -33,6 +33,7 @@ type Config struct {
 	Retry          RetryConfig          `yaml:"retry"`
 	Fallback       FallbackConfig       `yaml:"fallback"`
 	Radar          RadarConfig          `yaml:"radar"`
+	Notify         NotifyConfig         `yaml:"notify"`
 	AI             AIConfig             `yaml:"ai"`
 	App            AppConfig            `yaml:"app"`
 }
@@ -47,6 +48,15 @@ type RadarConfig struct {
 	ScanQueueSize  int    `yaml:"scanQueueSize"`  // hard queue capacity
 	MaxEnrich      int    `yaml:"maxEnrich"`      // max listings to detail-enrich per scan
 	DebugDetail    bool   `yaml:"debugDetail"`    // enable GET /debug/detail (default true in dev)
+	DelistMisses   int    `yaml:"delistMisses"`   // consecutive keyword misses before delisted event
+}
+
+// NotifyConfig pushes merchant activity to an external webhook.
+type NotifyConfig struct {
+	Enabled    bool     `yaml:"enabled"`
+	WebhookURL string   `yaml:"webhookURL"`
+	Timeout    string   `yaml:"timeout"` // e.g. 5s
+	Events     []string `yaml:"events"`  // empty = all (new_listing, price_drop, delisted)
 }
 
 // AIConfig is OpenAI-compatible chat settings for OpportunityBrief.
@@ -272,6 +282,13 @@ func Default() *Config {
 			ScanQueueSize:  32,
 			MaxEnrich:      30,
 			DebugDetail:    true,
+			DelistMisses:   2,
+		},
+		Notify: NotifyConfig{
+			Enabled:    false,
+			WebhookURL: "",
+			Timeout:    "5s",
+			Events:     nil,
 		},
 		AI: AIConfig{
 			Enabled: false,
@@ -573,6 +590,17 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("APP_AI_TIMEOUT"); v != "" {
 		cfg.AI.Timeout = v
+	}
+	// Notify webhook
+	if v := firstEnv("APP_NOTIFY_ENABLED", "NOTIFY_ENABLED"); v != "" {
+		cfg.Notify.Enabled = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v := firstEnv("APP_NOTIFY_WEBHOOK_URL", "NOTIFY_WEBHOOK_URL"); v != "" {
+		cfg.Notify.WebhookURL = v
+		cfg.Notify.Enabled = true
+	}
+	if v := firstEnv("APP_NOTIFY_TIMEOUT", "NOTIFY_TIMEOUT"); v != "" {
+		cfg.Notify.Timeout = v
 	}
 }
 
