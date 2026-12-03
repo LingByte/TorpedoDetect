@@ -51,7 +51,7 @@ sequenceDiagram
 
   UI->>API: 立即扫描
   API->>API: 登录 / 冷却预检
-  API->>Q: 入队（满则 429；立即返回 pending）
+  API->>Q: 入队（满则 HTTP 429 / RATE_LIMITED；立即返回 pending）
   Q->>P: Acquire 租约
   P->>C: 绑定 Session
   Q->>C: Phase1 搜索
@@ -70,13 +70,15 @@ sequenceDiagram
 |------|------|
 | `cmd/server` | 启动、组件生命周期、嵌入 SPA |
 | `internal/handlers` | HTTP / OpenAPI；`handlers/webui` 托管静态页 |
-| `internal/radar` | 扫描编排（WorkerPool）、行情、AI 简报 |
+| `internal/radar` | 行情报告、AI 简报（扫描编排已迁出） |
 | `internal/radar/goofish` | SessionPool、搜索与详情 mtop、风控冷却、用户可见错误文案 |
 | `internal/models` | Watch / Listing / ScanRun / Session / Merchant / Event |
+| `internal/service/crawler` | 爬虫控制面（workpool + watch/radarstore）；已挂 `cmd/server` |
 | `web/` | React 控制台源码；构建产物 `web/dist` 被 embed |
 
 ## 明确不做（当前）
 
 - 应用内用户账号 / JWT 登录（控制台本地雷达工具，无用户模块）
 - 分布式锁（`pkg/common/lock` 已移除）
-- 账号池、代理轮换、买家捡漏推送
+- 账号池、代理轮换（反爬仍靠冷却 + 人工验证）
+- 买家端 App；商家动向推送仅可选 Webhook（`notify.webhookURL`）

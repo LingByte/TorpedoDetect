@@ -5,7 +5,8 @@
 | 文档 | 内容 |
 |------|------|
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | 系统总览（大模块彩色图）、扫描协程池 |
-| [CRAWLER.md](./CRAWLER.md) | 爬虫大模块彩色架构、扫描流程、**当前问题清单** |
+| [CRAWLER.md](./CRAWLER.md) | 现网雷达爬虫架构、扫描流程、问题清单 |
+| [../internal/service/crawler/README.md](../internal/service/crawler/README.md) | **Crawler v2** 隔离服务架构（WorkPool / models） |
 | [REFERENCES.md](./REFERENCES.md) | 外部参考 |
 
 ## 目录结构
@@ -18,8 +19,9 @@ TorpedoDetect/
 │   ├── handlers/        # 路由注册 + handler 实现（含 webui）
 │   ├── listeners/       # eventbus 监听
 │   ├── middlewares/     # 项目特定中间件
-│   ├── models/          # 数据模型
-│   └── radar/           # 扫描编排 + goofish 采集
+│   ├── models/          # 雷达数据模型
+│   ├── radar/           # 现网扫描编排 + goofish 采集
+│   └── service/crawler/ # Crawler v2（隔离 WorkPool，未挂主进程）
 ├── web/                 # React 控制台
 ├── configs/             # 配置文件（YAML / .env）
 ├── docker/              # Dockerfile + docker-compose

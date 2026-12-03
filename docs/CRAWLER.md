@@ -19,9 +19,9 @@ flowchart LR
 
   UI["控制台<br/>关注 / 商家 / 会话池"]
   API["HTTP API<br/>Gin · Token 可选"]
-  ORCH["扫描编排<br/>WorkerPool · 调度 · 行情"]
+  ORCH["扫描编排<br/>crawler/watch · workpool · 行情"]
   CRAWL["采集内核<br/>SessionPool · Search · Detail"]
-  STORE["存储<br/>DB · 商家 · 七牛"]
+  STORE["存储<br/>radarstore · DB · 商家 · 七牛"]
   UP["闲鱼上游"]
 
   UI --> API
@@ -67,15 +67,27 @@ flowchart LR
 | 低 | Profile 锁偶发 | **已缓解**：启动清锁 + 一次重试 |
 | 低 | 公网无鉴权 | **已缓解**：`server.apiToken` |
 | 低 | debug/detail 加压 | **已缓解**：需可用会话 + 冷却检查；可用 Token；`debugDetail` 开关 |
+| 中 | 商家 nick / id 双行 | **已缓解**：详情后 merge + 启动 reconcile |
+| 中 | 仅上新事件 | **已缓解**：`price_drop` / `delisted` |
+| 中 | 事件无推送 | **已缓解**：可选 webhook（失败重试） |
+| 中 | 关服丢 pending | **已缓解**：弃队任务标 failed；启动清理孤儿 run |
+| 中 | 队列满非 429 | **已缓解**：HTTP 429 + RATE_LIMITED |
+| 中 | available 写死 | **已缓解**：按登录/冷却/忙碌计算 |
+| 中 | 列表→详情误降价 | **已缓解**：仅详情阶段发 price_drop |
+| 中 | 下架按 keyword | **已缓解**：按本 watch 上次扫描 item 集合 + last_seen |
+| 低 | workers 仅启动封顶 | **已缓解**：增删会话 SyncWorkers |
+| 低 | status 无池健康 | **已缓解**：/status /health /ready 暴露队列与会话 |
 
-仍受限于上游反爬：无账号池代理时，挤爆后仍需人工验证或等待。
+仍受限于上游反爬：无账号池代理时，挤爆后仍需人工验证或等待。下架依赖上次扫描集合，分页不全时可能滞后。
 
 ---
 
 ## 3. 会话池与商家
 
 - **会话池**：`radar_sessions` + `goofish.Pool.Acquire`；控制台「会话池」增删启停 / 登录 / 恢复验证。
-- **商家**：扫描新建 listing 时 upsert `radar_merchants` + `radar_merchant_events`（`new_listing`）；API `/merchants`。
+- **商家身份**：优先 `seller_id`；搜索只有 nick 时用 `nick:` 前缀。详情补全真实 id 后 `MergeNickAlias` 合并双行，并回写 listing。
+- **事件**：`new_listing`（新建/重新上架）、`price_drop`（降幅 ≥1 元或 ≥1%）、`delisted`（同 keyword 连续 `delistMisses` 次未出现）。
+- **推送**：`notify.webhookURL`（或 `NOTIFY_WEBHOOK_URL`）订阅 `radar.merchant.activity`，POST JSON。
 
 ## 4. 配置
 
@@ -88,4 +100,10 @@ radar:
   scanQueueSize: 32   # hard cap
   debugDetail: true
   detailInterval: 8s
+  delistMisses: 2
+notify:
+  enabled: false
+  webhookURL: ""
+  timeout: 5s
+  events: []          # empty = all
 ```
