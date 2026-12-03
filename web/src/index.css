@@ -1,10 +1,37 @@
 @import "tailwindcss";
 
-@theme {
-  --font-sans: "IBM Plex Sans", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Space Grotesk", "IBM Plex Sans", "Noto Sans SC", sans-serif;
+@theme inline {
+  --font-sans: "Public Sans", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
 
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+
+  /* legacy aliases used by a few leftovers */
   --color-ink: #07141f;
   --color-panel: #0c1d2b;
   --color-panel-2: #102636;
@@ -14,44 +41,70 @@
   --color-radar: #2dd4bf;
   --color-amber: #f0b429;
   --color-danger: #ff6b6b;
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  --radius: 0.75rem;
+  --app-header-height: 3rem;
+
+  /* previous Torpedo dark teal radar palette */
+  --background: #07141f;
+  --foreground: #d7ebe7;
+  --card: #0c1d2b;
+  --card-foreground: #d7ebe7;
+  --popover: #0c1d2b;
+  --popover-foreground: #d7ebe7;
+  --primary: #2dd4bf;
+  --primary-foreground: #07141f;
+  --secondary: #102636;
+  --secondary-foreground: #d7ebe7;
+  --muted: #102636;
+  --muted-foreground: #8fb3b0;
+  --accent: rgba(45, 212, 191, 0.12);
+  --accent-foreground: #2dd4bf;
+  --destructive: #ff6b6b;
+  --destructive-foreground: #fff5f5;
+  --success: #2dd4bf;
+  --warning: #f0b429;
+  --border: #1d3a4d;
+  --input: #1d3a4d;
+  --ring: #2dd4bf;
+  --sidebar: #0a1824;
+  --sidebar-foreground: #d7ebe7;
+  --sidebar-accent: rgba(45, 212, 191, 0.14);
+  --sidebar-accent-foreground: #2dd4bf;
+  --sidebar-border: #1d3a4d;
 }
 
 @layer base {
   * {
-    border-color: var(--color-line);
+    border-color: var(--border);
   }
 
   html,
   body,
   #root {
-    min-height: 100%;
+    height: 100%;
   }
 
   body {
     margin: 0;
-    color: var(--color-foam);
+    color: var(--foreground);
     font-family: var(--font-sans);
     background:
-      radial-gradient(1200px 600px at 10% -10%, rgba(45, 212, 191, 0.16), transparent 55%),
-      radial-gradient(900px 500px at 90% 0%, rgba(240, 180, 41, 0.1), transparent 50%),
+      radial-gradient(1200px 600px at 10% -10%, rgba(45, 212, 191, 0.14), transparent 55%),
+      radial-gradient(900px 500px at 90% 0%, rgba(240, 180, 41, 0.08), transparent 50%),
       linear-gradient(160deg, #051018 0%, #0a1a27 45%, #07141f 100%);
     background-attachment: fixed;
+    -webkit-font-smoothing: antialiased;
   }
 
   ::selection {
     background: rgba(45, 212, 191, 0.35);
-  }
-}
-
-@layer utilities {
-  .radar-grid {
-    background-image:
-      linear-gradient(rgba(45, 212, 191, 0.06) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(45, 212, 191, 0.06) 1px, transparent 1px);
-    background-size: 28px 28px;
-  }
-
-  .glow-radar {
-    box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.25), 0 0 24px rgba(45, 212, 191, 0.12);
   }
 }

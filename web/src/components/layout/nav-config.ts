@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { Activity, Crosshair, Fish, Radar, Settings2, Store } from 'lucide-react'
+import { Activity, Crosshair, LayoutDashboard, Package, Settings2, Store } from 'lucide-react'
 
 export type NavItem = {
   to: string
@@ -16,14 +16,14 @@ export type NavGroup = {
 
 export const navGroups: NavGroup[] = [
   {
-    id: 'radar',
-    title: '雷达',
+    id: 'work',
+    title: '工作台',
     items: [
-      { to: '/', label: '总览', icon: Radar, end: true },
+      { to: '/', label: '总览', icon: LayoutDashboard, end: true },
       { to: '/watches', label: '关注', icon: Crosshair },
-      { to: '/listings', label: '商品库', icon: Fish },
+      { to: '/listings', label: '商品', icon: Package },
       { to: '/merchants', label: '商家', icon: Store },
-      { to: '/report', label: '高热与商机', icon: Activity },
+      { to: '/report', label: '行情', icon: Activity },
     ],
   },
   {

@@ -1,5 +1,4 @@
 import { NavLink } from 'react-router-dom'
-import { motion } from 'motion/react'
 import { PanelLeftClose, PanelLeft } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -21,35 +20,32 @@ export function AppSidebar({
 }: AppSidebarProps) {
   return (
     <>
-      {/* Mobile overlay */}
       <div
         className={cn(
-          'fixed inset-0 z-40 bg-ink/60 backdrop-blur-sm transition md:hidden',
+          'fixed inset-0 z-40 bg-foreground/20 backdrop-blur-[2px] transition md:hidden',
           mobileOpen ? 'opacity-100' : 'pointer-events-none opacity-0',
         )}
         onClick={() => onMobileOpenChange?.(false)}
       />
 
-      <motion.aside
-        initial={false}
-        animate={{ width: collapsed ? 72 : 224 }}
-        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-50 flex h-full flex-col border-r border-line/80 bg-panel/90 backdrop-blur-md md:sticky md:top-0 md:z-0 md:h-screen',
+          'fixed inset-y-0 left-0 z-50 flex h-full flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:sticky md:top-0 md:z-0 md:h-svh',
+          collapsed ? 'w-[4.25rem]' : 'w-56',
           mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
-          'transition-transform duration-300 md:transition-none',
+          'transition-[width,transform] duration-200',
         )}
       >
         <div
           className={cn(
-            'flex h-14 shrink-0 items-center border-b border-line/80 px-3',
-            collapsed ? 'justify-center gap-0' : 'justify-between gap-2',
+            'flex h-[var(--app-header-height)] shrink-0 items-center border-b border-sidebar-border px-2',
+            collapsed ? 'justify-center' : 'justify-between gap-1',
           )}
         >
           {!collapsed && (
-            <div className="min-w-0 px-1">
-              <div className="font-display text-lg leading-none tracking-tight text-foam">Torpedo</div>
-              <div className="mt-1 text-[10px] uppercase tracking-[0.22em] text-radar">Detect</div>
+            <div className="min-w-0 px-2">
+              <div className="truncate text-sm font-bold tracking-tight">TorpedoDetect</div>
+              <div className="truncate text-[11px] text-muted-foreground">闲鱼雷达控制台</div>
             </div>
           )}
           <Button
@@ -64,15 +60,15 @@ export function AppSidebar({
           </Button>
         </div>
 
-        <nav className="flex-1 space-y-4 overflow-y-auto px-2 py-3 [scrollbar-width:thin]">
+        <nav className="flex-1 space-y-3 overflow-y-auto px-2 py-3 [scrollbar-width:thin]">
           {navGroups.map((group) => (
-            <div key={group.id} className="space-y-1">
+            <div key={group.id} className="space-y-0.5">
               {!collapsed && (
-                <div className="px-2.5 pb-1 text-[10px] font-medium uppercase tracking-[0.16em] text-mist/80">
+                <div className="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">
                   {group.title}
                 </div>
               )}
-              {collapsed && <Separator className="mx-auto my-1 w-6 opacity-50" />}
+              {collapsed && <Separator className="mx-auto my-1 w-6" />}
               {group.items.map((item) => (
                 <NavLink
                   key={item.to}
@@ -82,11 +78,11 @@ export function AppSidebar({
                   title={collapsed ? item.label : undefined}
                   className={({ isActive }) =>
                     cn(
-                      'flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition',
+                      'flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors',
                       collapsed && 'justify-center px-0',
                       isActive
-                        ? 'bg-radar/15 text-radar glow-radar'
-                        : 'text-mist hover:bg-panel-2 hover:text-foam',
+                        ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
+                        : 'text-muted-foreground hover:bg-accent hover:text-foreground',
                     )
                   }
                 >
@@ -97,15 +93,14 @@ export function AppSidebar({
             </div>
           ))}
         </nav>
-
-      </motion.aside>
+      </aside>
     </>
   )
 }
 
 export function MobileSidebarTrigger({ onClick }: { onClick: () => void }) {
   return (
-    <Button type="button" variant="secondary" size="sm" className="md:hidden" onClick={onClick}>
+    <Button type="button" variant="outline" size="sm" className="md:hidden" onClick={onClick}>
       <PanelLeft className="h-4 w-4" />
       菜单
     </Button>

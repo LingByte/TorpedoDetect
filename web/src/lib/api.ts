@@ -45,6 +45,7 @@ export type Listing = {
   category?: string
   conditionLabel?: string
   keyword?: string
+  status?: string
   lastSeenAt: string
   firstSeenAt?: string
   publishedAt?: string
@@ -99,6 +100,7 @@ export type MerchantEvent = {
   sellerId: string
   itemId: string
   event: string
+  payload?: string
   occurredAt: string
 }
 
@@ -315,17 +317,28 @@ export const api = {
     )
     return { ...page, list: (page.list || []).map(normalizeListing) }
   },
-  report: (keyword: string) => request<MarketReport>(`/api/v1/radar/report?keyword=${encodeURIComponent(keyword)}`),
+  report: async (keyword: string) => {
+    const r = await request<MarketReport>(
+      `/api/v1/radar/report?keyword=${encodeURIComponent(keyword)}`,
+    )
+    return {
+      ...r,
+      topHeat: (r.topHeat || []).map(normalizeListing),
+      priceBands: r.priceBands || [],
+    }
+  },
   opportunityBrief: async (keyword: string, topN = 15) => {
     const out = await request<OpportunityBriefResult>('/api/v1/radar/opportunity/brief', {
       method: 'POST',
       body: JSON.stringify({ keyword, topN }),
     })
+    const report = out.report || ({} as MarketReport)
     return {
       ...out,
       report: {
-        ...out.report,
-        topHeat: (out.report.topHeat || []).map(normalizeListing),
+        ...report,
+        topHeat: (report.topHeat || []).map(normalizeListing),
+        priceBands: report.priceBands || [],
       },
     }
   },

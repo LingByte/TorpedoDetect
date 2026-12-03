@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { Route, Routes, useLocation } from 'react-router-dom'
-import { AnimatePresence } from 'motion/react'
 import { Toaster } from 'sonner'
 import { AppSidebar, MobileSidebarTrigger } from '@/components/layout/app-sidebar'
 import OverviewPage from '@/pages/OverviewPage'
@@ -31,15 +30,19 @@ export default function App() {
     }
   }, [collapsed])
 
+  useEffect(() => {
+    setMobileOpen(false)
+  }, [location.pathname])
+
   return (
-    <div className="min-h-screen radar-grid md:flex">
+    <div className="flex h-svh overflow-hidden bg-background text-foreground">
       <Toaster
         theme="dark"
         position="top-center"
         toastOptions={{
           classNames: {
-            toast: 'border border-line bg-panel text-foam shadow-lg',
-            description: 'text-mist',
+            toast: 'border border-border bg-card text-card-foreground shadow-lg',
+            description: 'text-muted-foreground',
           },
         }}
       />
@@ -51,28 +54,26 @@ export default function App() {
         onMobileOpenChange={setMobileOpen}
       />
 
-      <main className="min-w-0 flex-1 px-4 py-6 md:px-8">
-        <header className="mb-6 flex items-center justify-between gap-3 md:hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="flex h-[var(--app-header-height)] shrink-0 items-center justify-between gap-3 border-b border-border px-4 md:hidden">
           <div>
-            <div className="font-display text-xl text-foam">Torpedo Detect</div>
-            <div className="text-xs text-radar">Radar Console</div>
+            <div className="text-sm font-bold">TorpedoDetect</div>
+            <div className="text-[11px] text-muted-foreground">闲鱼雷达</div>
           </div>
           <MobileSidebarTrigger onClick={() => setMobileOpen(true)} />
         </header>
 
-        <div className="mx-auto max-w-6xl pb-10">
-          <AnimatePresence mode="wait">
-            <Routes location={location} key={location.pathname}>
-              <Route path="/" element={<OverviewPage />} />
-              <Route path="/watches" element={<WatchesPage />} />
-              <Route path="/listings" element={<ListingsPage />} />
-              <Route path="/report" element={<ReportPage />} />
-              <Route path="/merchants" element={<MerchantsPage />} />
-              <Route path="/session" element={<SessionPage />} />
-            </Routes>
-          </AnimatePresence>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <Routes>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/watches" element={<WatchesPage />} />
+            <Route path="/listings" element={<ListingsPage />} />
+            <Route path="/report" element={<ReportPage />} />
+            <Route path="/merchants" element={<MerchantsPage />} />
+            <Route path="/session" element={<SessionPage />} />
+          </Routes>
         </div>
-      </main>
+      </div>
     </div>
   )
 }

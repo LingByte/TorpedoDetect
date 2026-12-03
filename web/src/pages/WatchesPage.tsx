@@ -8,7 +8,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
-import { PageFade, Rise, Stagger } from '@/components/motion/page'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { SectionPageLayout } from '@/components/layout/section-page-layout'
 
 export default function WatchesPage() {
   const navigate = useNavigate()
@@ -19,6 +20,7 @@ export default function WatchesPage() {
   const [busy, setBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
   const [loading, setLoading] = useState(true)
+  const [showCreate, setShowCreate] = useState(false)
 
   const reload = () => api.listWatches().then((p) => setWatches(p.list || []))
 
@@ -35,8 +37,8 @@ export default function WatchesPage() {
       await api.createWatch({ name: name || keyword, keyword, pages })
       setName('')
       setKeyword('')
+      setShowCreate(false)
       await reload()
-      setMsg('关注已创建')
       toast.success('关注已创建')
     } catch (e) {
       setMsg((e as Error).message)
@@ -52,7 +54,7 @@ export default function WatchesPage() {
     try {
       const sess = await api.session().catch(() => null)
       if (sess && !sess.loggedIn) {
-        const tip = '尚未登录闲鱼，请先到「会话」页扫码登录后再扫描'
+        const tip = '尚未登录闲鱼，请先到会话池扫码登录'
         setMsg(tip)
         toast.error(tip, {
           action: { label: '去登录', onClick: () => navigate('/session') },
@@ -61,19 +63,19 @@ export default function WatchesPage() {
         return
       }
       if (sess?.inCooldown) {
-        const tip = '闲鱼触发风控（访问过于频繁），请稍后再试'
+        const tip = '闲鱼触发风控，请稍后再试'
         setMsg(tip)
         toast.error(tip)
         return
       }
 
       const started = await api.scanWatch(id)
-      toast.message('扫描任务已启动（列表与详情分阶段异步执行）')
+      toast.message('扫描已启动')
       const run = await api.waitScan(started.id, {
         onUpdate: (s) => {
           if (s.status === 'running') setMsg('正在拉取列表…')
           else if (s.status === 'enriching')
-            setMsg(`列表已入库 ${s.fetched} 条，正在异步补全详情/热度…`)
+            setMsg(`列表已入库 ${s.fetched} 条，正在补详情…`)
           else if (s.status === 'pending') setMsg('任务排队中…')
         },
       })
@@ -91,22 +93,15 @@ export default function WatchesPage() {
         setMsg(tip)
         toast.message(`部分成功 · 抓取 ${run.fetched}`, { description: tip })
       } else {
-        setMsg(`扫描完成：抓取 ${run.fetched}，新增 ${run.createdCount}${run.errorMessage ? `（${run.errorMessage}）` : ''}`)
+        setMsg(`扫描完成：抓取 ${run.fetched}，新增 ${run.createdCount}`)
         toast.success(`扫描完成 · 新增 ${run.createdCount}`)
       }
       await reload()
     } catch (e) {
       const tip = (e as Error).message || '扫描失败'
       setMsg(tip)
-      toast.error(tip, {
-        action:
-          tip.includes('会话') || tip.includes('登录')
-            ? { label: '去登录', onClick: () => navigate('/session') }
-            : undefined,
-      })
-      if (tip.includes('会话') || tip.includes('登录')) {
-        navigate('/session')
-      }
+      toast.error(tip)
+      if (tip.includes('会话') || tip.includes('登录')) navigate('/session')
     } finally {
       setBusy(null)
     }
@@ -114,14 +109,11 @@ export default function WatchesPage() {
 
   const remove = async (id: string) => {
     setBusy(`del-${id}`)
-    setMsg('')
     try {
       await api.deleteWatch(id)
-      setMsg('已删除关注')
       toast.message('已删除关注')
       await reload()
     } catch (e) {
-      setMsg((e as Error).message)
       toast.error((e as Error).message)
     } finally {
       setBusy(null)
@@ -129,97 +121,123 @@ export default function WatchesPage() {
   }
 
   return (
-    <PageFade className="space-y-6">
-      <div>
-        <h1 className="font-display text-3xl text-foam">关注</h1>
-        <p className="mt-1 text-sm text-mist">用关键词持续探测公开在售与热度</p>
-      </div>
+    <SectionPageLayout>
+      <SectionPageLayout.Title>关注</SectionPageLayout.Title>
+      <SectionPageLayout.Description>按关键词扫描闲鱼公开在售，结果写入商品库。</SectionPageLayout.Description>
+      <SectionPageLayout.Actions>
+        <Button size="sm" onClick={() => setShowCreate((v) => !v)}>
+          {showCreate ? '收起' : '新建关注'}
+        </Button>
+      </SectionPageLayout.Actions>
+      <SectionPageLayout.Content>
+        <div className="space-y-4">
+          {showCreate && (
+            <Card>
+              <CardHeader>
+                <CardTitle>新建关注</CardTitle>
+                <CardDescription>pages 控制抓取页数（每页约 30 条）</CardDescription>
+              </CardHeader>
+              <CardContent className="grid gap-3 md:grid-cols-4">
+                <div className="space-y-1.5">
+                  <Label>名称</Label>
+                  <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="可空" />
+                </div>
+                <div className="space-y-1.5 md:col-span-2">
+                  <Label>关键词</Label>
+                  <Input
+                    value={keyword}
+                    onChange={(e) => setKeyword(e.target.value)}
+                    placeholder="闲鱼搜索关键词"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>页数</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={pages}
+                    onChange={(e) => setPages(Number(e.target.value) || 1)}
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <Button disabled={!keyword || busy === 'create'} onClick={create}>
+                    {busy === 'create' ? '创建中…' : '创建'}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>新建关注</CardTitle>
-          <CardDescription>pages 控制抓取页数（每页约 30 条）</CardDescription>
-        </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-4">
-          <div className="space-y-2">
-            <Label>名称</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="关注名称（可空，默认用关键词）" />
-          </div>
-          <div className="space-y-2 md:col-span-2">
-            <Label>关键词</Label>
-            <Input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="闲鱼搜索关键词" />
-          </div>
-          <div className="space-y-2">
-            <Label>页数</Label>
-            <Input
-              type="number"
-              min={1}
-              max={5}
-              value={pages}
-              onChange={(e) => setPages(Number(e.target.value) || 1)}
-            />
-          </div>
-          <div className="md:col-span-4">
-            <Button disabled={!keyword || busy === 'create'} onClick={create}>
-              {busy === 'create' ? '创建中…' : '创建关注'}
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+          {msg && (
+            <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm">{msg}</div>
+          )}
 
-      {msg && <div className="rounded-lg border border-line bg-panel-2 px-4 py-3 text-sm text-foam">{msg}</div>}
-
-      {loading ? (
-        <div className="space-y-3">
-          <Skeleton className="h-24 w-full" />
-          <Skeleton className="h-24 w-full" />
+          {loading ? (
+            <Skeleton className="h-40 w-full" />
+          ) : (
+            <Card>
+              <CardContent className="p-0 pt-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>名称</TableHead>
+                      <TableHead>关键词</TableHead>
+                      <TableHead>页数</TableHead>
+                      <TableHead>状态</TableHead>
+                      <TableHead>上次扫描</TableHead>
+                      <TableHead className="text-right">操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {watches.map((w) => (
+                      <TableRow key={String(w.id)}>
+                        <TableCell className="font-medium">{w.name}</TableCell>
+                        <TableCell>{w.keyword}</TableCell>
+                        <TableCell className="font-mono text-muted-foreground">{w.pages}</TableCell>
+                        <TableCell>
+                          <Badge variant={w.status === 1 ? 'success' : 'muted'}>
+                            {w.status === 1 ? '启用' : '暂停'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {w.lastScannedAt ? new Date(w.lastScannedAt).toLocaleString() : '—'}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="inline-flex gap-2">
+                            <Button
+                              size="sm"
+                              disabled={busy === `scan-${w.id}` || busy === `del-${w.id}`}
+                              onClick={() => scan(w.id)}
+                            >
+                              {busy === `scan-${w.id}` ? '扫描中…' : '立即扫描'}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              disabled={busy === `scan-${w.id}` || busy === `del-${w.id}`}
+                              onClick={() => remove(w.id)}
+                            >
+                              删除
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {watches.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
+                          还没有关注，点右上角新建
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
         </div>
-      ) : (
-        <Stagger className="grid gap-4">
-          {watches.map((w) => (
-            <Rise key={String(w.id)}>
-              <Card>
-                <CardContent className="flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-display text-lg text-foam">{w.name}</h3>
-                      <Badge variant={w.status === 1 ? 'default' : 'muted'}>
-                        {w.status === 1 ? 'active' : 'paused'}
-                      </Badge>
-                    </div>
-                    <p className="mt-1 text-sm text-mist">
-                      关键词 <span className="text-radar">{w.keyword}</span> · {w.pages} 页 · 间隔 {w.intervalSec}s
-                    </p>
-                    <p className="mt-1 font-mono text-xs text-mist/80">
-                      上次 {w.lastScannedAt ? new Date(w.lastScannedAt).toLocaleString() : '尚未扫描'}
-                    </p>
-                  </div>
-                  <div className="flex gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={busy === `scan-${w.id}` || busy === `del-${w.id}`}
-                      onClick={() => scan(w.id)}
-                    >
-                      {busy === `scan-${w.id}` ? '任务进行中…' : '立即扫描'}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="danger"
-                      disabled={busy === `scan-${w.id}` || busy === `del-${w.id}`}
-                      onClick={() => remove(w.id)}
-                    >
-                      {busy === `del-${w.id}` ? '删除中…' : '删除'}
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            </Rise>
-          ))}
-          {watches.length === 0 && <div className="py-12 text-center text-mist">还没有关注，先创建一个吧</div>}
-        </Stagger>
-      )}
-    </PageFade>
+      </SectionPageLayout.Content>
+    </SectionPageLayout>
   )
 }

@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { PageFade } from '@/components/motion/page'
+import { SectionPageLayout } from '@/components/layout/section-page-layout'
 
 type SortKey = 'heat' | 'price' | 'want' | 'newest'
 
@@ -90,259 +90,274 @@ export default function ListingsPage() {
   }
 
   return (
-    <PageFade className="space-y-6">
-      <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div>
-          <h1 className="font-display text-3xl text-foam">商品库</h1>
-          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-mist">
-            真实扫描结果会写入本地库 <span className="font-mono text-radar/90">data/app.db</span>
-            ，同商品按 itemId 更新保留；不会因为离开页面而消失。
-          </p>
-        </div>
-        <div className="flex items-center gap-2 text-sm text-mist">
-          <span className="rounded-md border border-line bg-panel/60 px-3 py-1.5 font-mono text-foam">
-            {total} 条在库
-          </span>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => load()}
-          >
-            <RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} />
-            刷新
-          </Button>
-        </div>
-      </div>
+    <SectionPageLayout>
+      <SectionPageLayout.Title>商品</SectionPageLayout.Title>
+      <SectionPageLayout.Description>
+        扫描结果入库后可在此筛选；同 itemId 会更新保留。
+      </SectionPageLayout.Description>
+      <SectionPageLayout.Actions>
+        <span className="rounded-md border border-border bg-muted/40 px-2.5 py-1 font-mono text-xs">
+          {total} 条
+        </span>
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => load()}>
+          <RefreshCw className={cn('h-3.5 w-3.5', busy && 'animate-spin')} />
+          刷新
+        </Button>
+      </SectionPageLayout.Actions>
+      <SectionPageLayout.Content>
+        <div className="space-y-4">
+          <div className="space-y-3 rounded-xl border border-border bg-card p-3 sm:p-4">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  className="pl-9"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder="按关键词或标题过滤"
+                  onKeyDown={(e) => e.key === 'Enter' && applySearch(keyword.trim())}
+                />
+              </div>
+              <Button type="button" disabled={busy} onClick={() => applySearch(keyword.trim())}>
+                搜索
+              </Button>
+            </div>
 
-      <div className="space-y-3 rounded-2xl border border-line/80 bg-panel/50 p-4">
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-mist" />
-            <Input
-              className="pl-9"
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              placeholder="按关键词或标题过滤"
-              onKeyDown={(e) => e.key === 'Enter' && applySearch(keyword.trim())}
-            />
+            {watchKeywords.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground">关注词</span>
+                <FilterChip active={activeKeyword === ''} onClick={() => applySearch('')}>
+                  全部
+                </FilterChip>
+                {watchKeywords.map((k) => (
+                  <FilterChip key={k} active={activeKeyword === k} onClick={() => applySearch(k)}>
+                    {k}
+                  </FilterChip>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              {SORTS.map((s) => (
+                <FilterChip key={s.id} active={sort === s.id} tone="warning" onClick={() => changeSort(s.id)}>
+                  {s.label}
+                </FilterChip>
+              ))}
+            </div>
           </div>
-          <Button type="button" disabled={busy} onClick={() => applySearch(keyword.trim())}>
-            搜索
-          </Button>
-        </div>
 
-        {watchKeywords.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-mist">关注词</span>
-            <button
-              type="button"
-              onClick={() => applySearch('')}
-              className={cn(
-                'rounded-md border px-2.5 py-1 text-xs transition',
-                activeKeyword === ''
-                  ? 'border-radar/40 bg-radar/15 text-radar'
-                  : 'border-line text-mist hover:border-radar/30 hover:text-foam',
-              )}
-            >
-              全部
-            </button>
-            {watchKeywords.map((k) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => applySearch(k)}
-                className={cn(
-                  'rounded-md border px-2.5 py-1 text-xs transition',
-                  activeKeyword === k
-                    ? 'border-radar/40 bg-radar/15 text-radar'
-                    : 'border-line text-mist hover:border-radar/30 hover:text-foam',
-                )}
-              >
-                {k}
-              </button>
-            ))}
-          </div>
-        )}
+          {error && (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {error}
+            </div>
+          )}
 
-        <div className="flex flex-wrap gap-2">
-          {SORTS.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => changeSort(s.id)}
-              className={cn(
-                'rounded-md border px-3 py-1.5 text-xs transition',
-                sort === s.id
-                  ? 'border-amber/40 bg-amber/15 text-amber'
-                  : 'border-line text-mist hover:border-amber/30 hover:text-foam',
-              )}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-      </div>
+          {busy && items.length === 0 && (
+            <div className="space-y-2 rounded-xl border border-border p-4">
+              <Skeleton className="h-14 w-full" />
+              <Skeleton className="h-14 w-full" />
+            </div>
+          )}
 
-      {error && <div className="rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">{error}</div>}
-
-      {busy && items.length === 0 && (
-        <div className="space-y-2 rounded-2xl border border-line/80 bg-panel/40 p-4">
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-2/3" />
-        </div>
-      )}
-
-      {items.length > 0 ? (
-        <div className="overflow-hidden rounded-2xl border border-line/80 bg-panel/40">
-          <div className="hidden grid-cols-[96px_minmax(0,1fr)_100px_88px_88px_120px_72px] gap-3 border-b border-line px-4 py-2 text-xs text-mist md:grid">
-            <span>图</span>
-            <span>标题</span>
-            <span>价格</span>
-            <span>热度</span>
-            <span>想要</span>
-            <span>最近扫到</span>
-            <span />
-          </div>
-          <ul className="divide-y divide-line/70">
-            {items.map((it) => {
-              const open = expanded === it.id
-              const gallery = it.imageUrls?.length ? it.imageUrls : it.imageUrl ? [it.imageUrl] : []
-              return (
-                <li key={it.id} className="transition hover:bg-panel-2/60">
-                  <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-3 px-3 py-3 md:grid-cols-[96px_minmax(0,1fr)_100px_88px_88px_120px_72px] md:items-center md:px-4">
-                    <button
-                      type="button"
-                      onClick={() => setExpanded(open ? null : it.id)}
-                      className="block overflow-hidden rounded-lg border border-line/70 bg-ink/40 text-left"
-                    >
-                      <div className="aspect-square">
-                        {it.imageUrl ? (
-                          <img src={it.imageUrl} alt="" className="h-full w-full object-cover" loading="lazy" />
-                        ) : (
-                          <div className="flex h-full items-center justify-center text-[10px] text-mist">无图</div>
-                        )}
-                      </div>
-                    </button>
-
-                    <div className="min-w-0 space-y-1.5 md:pr-2">
-                      <button
-                        type="button"
-                        onClick={() => setExpanded(open ? null : it.id)}
-                        className="line-clamp-2 text-left text-sm font-medium leading-snug text-foam hover:text-radar"
-                      >
-                        {it.title}
-                      </button>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-mist">
-                        {it.keyword && <Badge variant="muted">{it.keyword}</Badge>}
-                        {it.conditionLabel && <Badge variant="amber">{it.conditionLabel}</Badge>}
-                        <span>{it.location || '地区未知'}</span>
-                        {it.sellerNick && <span>· {it.sellerNick}</span>}
-                        {it.description ? (
-                          <span className="text-radar">{open ? '收起详情' : '查看详情'}</span>
-                        ) : (
-                          <span className="opacity-60">暂无正文</span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap gap-3 text-xs md:hidden">
-                        <span className="font-display text-base text-amber">{formatPrice(it.price)}</span>
-                        <span className="text-mist">热度 {formatHeat(it.heat)}</span>
-                        <span className="text-mist">想要 {it.wantCount}</span>
-                        <span className="text-mist">{formatRelativeTime(it.lastSeenAt)}</span>
-                      </div>
-                    </div>
-
-                    <div className="hidden font-display text-lg text-amber md:block">{formatPrice(it.price)}</div>
-                    <div className="hidden font-mono text-sm text-mist md:block">{formatHeat(it.heat)}</div>
-                    <div className="hidden font-mono text-sm text-mist md:block">{it.wantCount}</div>
-                    <div className="hidden text-xs text-mist md:block">{formatRelativeTime(it.lastSeenAt)}</div>
-                    <div className="hidden md:block">
-                      {it.itemUrl ? (
-                        <a
-                          href={it.itemUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-xs text-radar hover:underline"
+          {items.length > 0 ? (
+            <div className="overflow-hidden rounded-xl border border-border bg-card">
+              <div className="hidden grid-cols-[96px_minmax(0,1fr)_100px_88px_88px_120px_72px] gap-3 border-b border-border px-4 py-2 text-xs text-muted-foreground md:grid">
+                <span>图</span>
+                <span>标题</span>
+                <span>价格</span>
+                <span>热度</span>
+                <span>想要</span>
+                <span>最近扫到</span>
+                <span />
+              </div>
+              <ul className="divide-y divide-border">
+                {items.map((it) => {
+                  const open = expanded === it.id
+                  const gallery = it.imageUrls?.length
+                    ? it.imageUrls
+                    : it.imageUrl
+                      ? [it.imageUrl]
+                      : []
+                  return (
+                    <li key={it.id} className="transition hover:bg-muted/40">
+                      <div className="grid grid-cols-[72px_minmax(0,1fr)] gap-3 px-3 py-3 md:grid-cols-[96px_minmax(0,1fr)_100px_88px_88px_120px_72px] md:items-center md:px-4">
+                        <button
+                          type="button"
+                          onClick={() => setExpanded(open ? null : it.id)}
+                          className="block overflow-hidden rounded-lg border border-border bg-muted/30 text-left"
                         >
-                          原链 <ExternalLink className="h-3 w-3" />
-                        </a>
-                      ) : null}
-                    </div>
-                  </div>
+                          <div className="aspect-square">
+                            {it.imageUrl ? (
+                              <img
+                                src={it.imageUrl}
+                                alt=""
+                                className="h-full w-full object-cover"
+                                loading="lazy"
+                              />
+                            ) : (
+                              <div className="flex h-full items-center justify-center text-[10px] text-muted-foreground">
+                                无图
+                              </div>
+                            )}
+                          </div>
+                        </button>
 
-                  {open && (
-                    <div className="space-y-3 border-t border-line/60 bg-ink/20 px-4 py-3 md:px-6">
-                      {gallery.length > 0 && (
-                        <div className="flex gap-2 overflow-x-auto pb-1">
-                          {gallery.map((url) => (
+                        <div className="min-w-0 space-y-1.5 md:pr-2">
+                          <button
+                            type="button"
+                            onClick={() => setExpanded(open ? null : it.id)}
+                            className="line-clamp-2 text-left text-sm font-medium leading-snug hover:text-primary"
+                          >
+                            {it.title}
+                          </button>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                            {it.keyword && <Badge variant="muted">{it.keyword}</Badge>}
+                            {it.conditionLabel && <Badge variant="amber">{it.conditionLabel}</Badge>}
+                            <span>{it.location || '地区未知'}</span>
+                            {it.sellerNick && <span>· {it.sellerNick}</span>}
+                            <span className="text-primary">{open ? '收起' : '详情'}</span>
+                          </div>
+                          <div className="flex flex-wrap gap-3 text-xs md:hidden">
+                            <span className="text-base font-semibold">{formatPrice(it.price)}</span>
+                            <span className="text-muted-foreground">热度 {formatHeat(it.heat)}</span>
+                            <span className="text-muted-foreground">想要 {it.wantCount}</span>
+                          </div>
+                        </div>
+
+                        <div className="hidden text-base font-semibold md:block">{formatPrice(it.price)}</div>
+                        <div className="hidden font-mono text-sm text-muted-foreground md:block">
+                          {formatHeat(it.heat)}
+                        </div>
+                        <div className="hidden font-mono text-sm text-muted-foreground md:block">
+                          {it.wantCount}
+                        </div>
+                        <div className="hidden text-xs text-muted-foreground md:block">
+                          {formatRelativeTime(it.lastSeenAt)}
+                        </div>
+                        <div className="hidden md:block">
+                          {it.itemUrl ? (
                             <a
-                              key={url}
-                              href={url}
+                              href={it.itemUrl}
                               target="_blank"
                               rel="noreferrer"
-                              className="h-20 w-20 shrink-0 overflow-hidden rounded-md border border-line/70"
+                              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
                             >
-                              <img src={url} alt="" className="h-full w-full object-cover" loading="lazy" />
+                              原链 <ExternalLink className="h-3 w-3" />
                             </a>
-                          ))}
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {open && (
+                        <div className="space-y-3 border-t border-border bg-muted/20 px-4 py-3 md:px-6">
+                          {gallery.length > 0 && (
+                            <div className="flex gap-2 overflow-x-auto pb-1">
+                              {gallery.map((url) => (
+                                <a
+                                  key={url}
+                                  href={url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="h-20 w-20 shrink-0 overflow-hidden rounded-md border border-border"
+                                >
+                                  <img
+                                    src={url}
+                                    alt=""
+                                    className="h-full w-full object-cover"
+                                    loading="lazy"
+                                  />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+                            {it.originalPrice ? <span>原价 {formatPrice(it.originalPrice)}</span> : null}
+                            {it.category ? <span>类目 {it.category}</span> : null}
+                            <span>浏览 {it.browseCount}</span>
+                            <span>收藏 {it.collectCount}</span>
+                          </div>
+                          <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground/90">
+                            {it.description || '尚无商品正文，重新扫描后会补详情。'}
+                          </p>
                         </div>
                       )}
-                      <div className="flex flex-wrap gap-3 text-xs text-mist">
-                        {it.originalPrice ? <span>原价 {formatPrice(it.originalPrice)}</span> : null}
-                        {it.category ? <span>类目 {it.category}</span> : null}
-                        <span>浏览 {it.browseCount}</span>
-                        <span>收藏 {it.collectCount}</span>
-                        {it.detailFetchedAt ? (
-                          <span>详情入库 {formatRelativeTime(it.detailFetchedAt)}</span>
-                        ) : (
-                          <span>详情未补全（下次扫描会慢速拉取）</span>
-                        )}
-                      </div>
-                      <p className="whitespace-pre-wrap text-sm leading-relaxed text-foam/90">
-                        {it.description || '尚无商品正文，重新扫描后会按较长间隔补详情。'}
-                      </p>
-                    </div>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        </div>
-      ) : (
-        !busy && (
-          <div className="rounded-2xl border border-dashed border-line px-6 py-16 text-center">
-            <p className="text-foam">暂无入库商品</p>
-            <p className="mt-2 text-sm text-mist">先去关注页创建关键词并「立即扫描」，结果会沉淀在这里。</p>
-            <Button asChild className="mt-5" variant="secondary">
-              <Link to="/watches">去关注页</Link>
-            </Button>
-          </div>
-        )
-      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          ) : (
+            !busy && (
+              <div className="rounded-xl border border-dashed border-border px-6 py-14 text-center">
+                <p className="font-medium">暂无入库商品</p>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  先去关注页创建关键词并「立即扫描」。
+                </p>
+                <Button asChild className="mt-4" variant="secondary">
+                  <Link to="/watches">去关注页</Link>
+                </Button>
+              </div>
+            )
+          )}
 
-      {total > PAGE_SIZE && (
-        <div className="flex items-center justify-between gap-3 text-sm text-mist">
-          <span>
-            第 {page} / {totalPages} 页
-          </span>
-          <div className="flex gap-2">
-            <Button type="button" variant="secondary" size="sm" disabled={page <= 1 || busy} onClick={() => changePage(page - 1)}>
-              上一页
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={page >= totalPages || busy}
-              onClick={() => changePage(page + 1)}
-            >
-              下一页
-            </Button>
-          </div>
+          {total > PAGE_SIZE && (
+            <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
+              <span>
+                第 {page} / {totalPages} 页
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={page <= 1 || busy}
+                  onClick={() => changePage(page - 1)}
+                >
+                  上一页
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={page >= totalPages || busy}
+                  onClick={() => changePage(page + 1)}
+                >
+                  下一页
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
+      </SectionPageLayout.Content>
+    </SectionPageLayout>
+  )
+}
+
+function FilterChip({
+  active,
+  onClick,
+  children,
+  tone = 'primary',
+}: {
+  active: boolean
+  onClick: () => void
+  children: React.ReactNode
+  tone?: 'primary' | 'warning'
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'rounded-md border px-2.5 py-1 text-xs transition',
+        active
+          ? tone === 'warning'
+            ? 'border-warning/40 bg-warning/10 text-warning'
+            : 'border-primary/40 bg-primary/10 text-primary'
+          : 'border-border text-muted-foreground hover:bg-muted',
       )}
-    </PageFade>
+    >
+      {children}
+    </button>
   )
 }
