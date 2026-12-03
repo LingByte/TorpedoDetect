@@ -10,6 +10,11 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	ListingStatusActive   = "active"
+	ListingStatusDelisted = "delisted"
+)
+
 // Listing is a Xianyu on-sale item keyed by platform item_id.
 type Listing struct {
 	common.BaseModel
@@ -31,6 +36,8 @@ type Listing struct {
 	Category        string     `json:"category" gorm:"size:100"`
 	ConditionLabel  string     `json:"conditionLabel" gorm:"size:100;column:condition_label"`
 	Keyword         string     `json:"keyword" gorm:"size:200;index"` // last matched watch keyword
+	Status          string     `json:"status" gorm:"size:16;index;default:active;not null"`
+	MissStreak      int        `json:"missStreak" gorm:"default:0;not null"` // consecutive keyword scans without sighting
 	PublishedAt     *time.Time `json:"publishedAt,omitempty"`
 	LastSeenAt      time.Time  `json:"lastSeenAt" gorm:"index"`
 	FirstSeenAt     time.Time  `json:"firstSeenAt"`
@@ -39,6 +46,15 @@ type Listing struct {
 
 func (Listing) TableName() string { return constants.TableListings }
 
+// ListingUpsertResult describes what changed during UpsertByItemID.
+type ListingUpsertResult struct {
+	Listing     *Listing
+	Created     bool
+	Reactivated bool
+	PrevPrice   float64
+	HadPrev     bool
+}
+
 // ComputeHeat synthesizes a heat score from engagement counters.
 // Weight: want×3 + browse×0.1 + collect×1.
 func ComputeHeat(want, browse, collect int) float64 {
@@ -46,24 +62,36 @@ func ComputeHeat(want, browse, collect int) float64 {
 }
 
 // UpsertByItemID inserts or updates a listing by platform item id.
-func (Listing) UpsertByItemID(db *gorm.DB, in *Listing) (*Listing, bool, error) {
+func (Listing) UpsertByItemID(db *gorm.DB, in *Listing) (ListingUpsertResult, error) {
+	var out ListingUpsertResult
 	var existing Listing
 	// Find (not First) avoids GORM logging "record not found" on every new item.
 	tx := db.Where("item_id = ?", in.ItemID).Limit(1).Find(&existing)
 	if tx.Error != nil {
-		return nil, false, tx.Error
+		return out, tx.Error
 	}
 	now := time.Now()
 	in.Heat = ComputeHeat(in.WantCount, in.BrowseCount, in.CollectCount)
 	in.LastSeenAt = now
+	if in.Status == "" {
+		in.Status = ListingStatusActive
+	}
 
 	if tx.RowsAffected == 0 {
 		in.FirstSeenAt = now
+		in.MissStreak = 0
+		in.Status = ListingStatusActive
 		if err := db.Create(in).Error; err != nil {
-			return nil, false, err
+			return out, err
 		}
-		return in, true, nil
+		out.Listing = in
+		out.Created = true
+		return out, nil
 	}
+
+	out.HadPrev = true
+	out.PrevPrice = existing.Price
+	wasDelisted := existing.Status == ListingStatusDelisted
 
 	existing.Title = in.Title
 	// Keep last known engagement when this scan's detail enrich missed (want stays 0).
@@ -116,10 +144,127 @@ func (Listing) UpsertByItemID(db *gorm.DB, in *Listing) (*Listing, bool, error) 
 		existing.PublishedAt = in.PublishedAt
 	}
 	existing.LastSeenAt = now
-	if err := db.Save(&existing).Error; err != nil {
-		return nil, false, err
+	existing.MissStreak = 0
+	existing.Status = ListingStatusActive
+	if wasDelisted {
+		out.Reactivated = true
 	}
-	return &existing, false, nil
+	if err := db.Save(&existing).Error; err != nil {
+		return out, err
+	}
+	out.Listing = &existing
+	return out, nil
+}
+
+// PreviousWatchItemIDs returns item ids from the last finished scan of a watch.
+// excludeRunID skips the in-progress run (so we don't treat current sightings as "previous").
+func PreviousWatchItemIDs(db *gorm.DB, watchID, excludeRunID uint) ([]string, error) {
+	if db == nil || watchID == 0 {
+		return nil, nil
+	}
+	q := db.Where("watch_id = ? AND status IN ?", watchID, []string{
+		ScanStatusSuccess, ScanStatusPartial,
+	})
+	if excludeRunID > 0 {
+		q = q.Where("id <> ?", excludeRunID)
+	}
+	var run ScanRun
+	tx := q.Order("id DESC").Limit(1).Find(&run)
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	if tx.RowsAffected == 0 {
+		return nil, nil
+	}
+	var ids []string
+	err := db.Model(&ListingSnapshot{}).Where("scan_run_id = ?", run.ID).
+		Distinct("item_id").Pluck("item_id", &ids).Error
+	return ids, err
+}
+
+// MarkMissingByPreviousSight bumps miss streak for items seen in a prior scan of this watch
+// but not in the current result set, and not refreshed by another watch since scanStarted.
+func (Listing) MarkMissingByPreviousSight(db *gorm.DB, previousIDs, seenIDs []string, scanStarted time.Time, threshold int) ([]Listing, error) {
+	if db == nil || len(previousIDs) == 0 {
+		return nil, nil
+	}
+	if threshold < 1 {
+		threshold = 2
+	}
+	seen := map[string]struct{}{}
+	for _, id := range seenIDs {
+		seen[id] = struct{}{}
+	}
+	missing := make([]string, 0, len(previousIDs))
+	for _, id := range previousIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		missing = append(missing, id)
+	}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	q := db.Model(&Listing{}).Where("item_id IN ? AND status = ?", missing, ListingStatusActive)
+	if !scanStarted.IsZero() {
+		q = q.Where("last_seen_at < ?", scanStarted)
+	}
+	var candidates []Listing
+	if err := q.Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	var delisted []Listing
+	for i := range candidates {
+		row := &candidates[i]
+		row.MissStreak++
+		if row.MissStreak >= threshold {
+			row.Status = ListingStatusDelisted
+			if err := db.Save(row).Error; err != nil {
+				continue
+			}
+			delisted = append(delisted, *row)
+			continue
+		}
+		_ = db.Model(row).Update("miss_streak", row.MissStreak).Error
+	}
+	return delisted, nil
+}
+
+// MarkMissingFromScan bumps miss streak for active listings of keyword not in seenIDs.
+// Deprecated path kept for tests; prefer MarkMissingByPreviousSight.
+func (Listing) MarkMissingFromScan(db *gorm.DB, keyword string, seenIDs []string, threshold int) ([]Listing, error) {
+	if db == nil || keyword == "" {
+		return nil, nil
+	}
+	if threshold < 1 {
+		threshold = 2
+	}
+	q := db.Model(&Listing{}).Where("keyword = ? AND status = ?", keyword, ListingStatusActive)
+	if len(seenIDs) > 0 {
+		q = q.Where("item_id NOT IN ?", seenIDs)
+	}
+	var candidates []Listing
+	if err := q.Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	var delisted []Listing
+	for i := range candidates {
+		row := &candidates[i]
+		row.MissStreak++
+		if row.MissStreak >= threshold {
+			row.Status = ListingStatusDelisted
+			if err := db.Save(row).Error; err != nil {
+				continue
+			}
+			delisted = append(delisted, *row)
+			continue
+		}
+		_ = db.Model(row).Update("miss_streak", row.MissStreak).Error
+	}
+	return delisted, nil
 }
 
 // ListingListFilter filters the listing catalog.
