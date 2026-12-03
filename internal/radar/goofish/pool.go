@@ -18,10 +18,13 @@ import (
 
 // PoolConfig configures browser sessions in the pool.
 type PoolConfig struct {
-	Headless       bool
-	CallInterval   time.Duration
-	DetailInterval time.Duration
-	ProfilesRoot   string // parent dir for new profiles
+	Headless           bool
+	CallInterval       time.Duration
+	DetailInterval     time.Duration
+	ProfilesRoot       string // parent dir for new profiles
+	ChromePath         string // optional; empty → detect / auto-download
+	AutoDownloadChrome bool   // download Chrome for Testing when missing (default true in NewPool)
+	ChromeCacheDir     string
 }
 
 // Lease is an acquired session for one scan job.
@@ -55,6 +58,8 @@ type Pool struct {
 }
 
 // NewPool loads (or migrates) sessions from DB and opens runtime slots.
+// Headless Chrome is mandatory: resolves a binary via EnsureChrome (auto-download
+// when ChromePath is empty). Failure returns ErrChromeRequired — do not start the service.
 func NewPool(db *gorm.DB, cfg PoolConfig) (*Pool, error) {
 	if db == nil {
 		return nil, fmt.Errorf("%w: database required for session pool", ErrBrowser)
@@ -68,6 +73,22 @@ func NewPool(db *gorm.DB, cfg PoolConfig) (*Pool, error) {
 	if cfg.DetailInterval <= 0 {
 		cfg.DetailInterval = 8 * time.Second
 	}
+	// Product rule: never run without a usable headless Chrome.
+	auto := cfg.AutoDownloadChrome
+	if cfg.ChromePath == "" {
+		auto = true
+	}
+	chromePath, err := EnsureChrome(context.Background(), ChromeEnsureOptions{
+		Path:         cfg.ChromePath,
+		CacheDir:     cfg.ChromeCacheDir,
+		AutoDownload: auto,
+	})
+	if err != nil {
+		return nil, err
+	}
+	cfg.ChromePath = chromePath
+	cfg.AutoDownloadChrome = auto
+
 	p := &Pool{db: db, cfg: cfg, slots: map[uint]*poolSlot{}}
 	if err := p.reload(); err != nil {
 		return nil, err
@@ -92,10 +113,13 @@ func (p *Pool) reload() error {
 			continue
 		}
 		sess, err := NewSession(SessionConfig{
-			ProfileDir:     row.ProfileDir,
-			Headless:       p.cfg.Headless,
-			CallInterval:   p.cfg.CallInterval,
-			DetailInterval: p.cfg.DetailInterval,
+			ProfileDir:         row.ProfileDir,
+			Headless:           p.cfg.Headless,
+			CallInterval:       p.cfg.CallInterval,
+			DetailInterval:     p.cfg.DetailInterval,
+			ChromePath:         p.cfg.ChromePath,
+			AutoDownloadChrome: p.cfg.AutoDownloadChrome,
+			ChromeCacheDir:     p.cfg.ChromeCacheDir,
 		})
 		if err != nil {
 			return err
@@ -146,17 +170,40 @@ func (p *Pool) CountEnabled() int {
 	return n
 }
 
+// CountAvailable returns idle slots that can take a scan now.
+func (p *Pool) CountAvailable() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.countAvailableUnlocked(time.Now())
+}
+
+func (p *Pool) countAvailableUnlocked(now time.Time) int {
+	n := 0
+	for _, s := range p.slots {
+		if !s.busy && s.row.AvailableForScan(now) {
+			n++
+		}
+	}
+	return n
+}
+
 // HasAvailable reports whether any slot can take a scan now.
 func (p *Pool) HasAvailable() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	now := time.Now()
-	for _, s := range p.slots {
-		if !s.busy && s.row.AvailableForScan(now) {
-			return true
-		}
+	return p.countAvailableUnlocked(time.Now()) > 0
+}
+
+// SlotAvailable reports whether a specific slot can take a scan (not busy).
+func (p *Pool) SlotAvailable(id uint) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	slot, ok := p.slots[id]
+	if !ok {
+		return false
 	}
-	return false
+	now := time.Now()
+	return !slot.busy && slot.row.AvailableForScan(now)
 }
 
 // Acquire picks an idle logged-in session not in cooldown/verify.

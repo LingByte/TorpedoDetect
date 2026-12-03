@@ -14,4 +14,7 @@ var (
 	// ErrNotLoggedIn is the sentinel; prefer UserMessage(err) for UI copy.
 	ErrNotLoggedIn = errors.New("goofish session missing; open login window first")
 	ErrBrowser     = errors.New("goofish browser session error")
+	// ErrChromeRequired means no usable headless Chrome and all download sources failed.
+	// Callers must abort startup — the project cannot run without a browser.
+	ErrChromeRequired = errors.New("goofish: headless chrome required but unavailable")
 )

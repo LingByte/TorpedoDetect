@@ -36,7 +36,10 @@ type SessionConfig struct {
 	CallInterval   time.Duration // search mtop gap
 	DetailInterval time.Duration // detail enrich gap (longer)
 	UserAgent      string
-	ChromePath     string // optional absolute path; empty = chromedp bundled Chrome
+	ChromePath     string // optional absolute path; empty → detect / auto-download
+	// AutoDownloadChrome downloads Chrome for Testing into ChromeCacheDir when missing.
+	AutoDownloadChrome bool
+	ChromeCacheDir     string // default data/browsers/chrome-for-testing
 }
 
 // Session owns a Chromium profile and serializes Goofish page operations.
@@ -146,6 +149,22 @@ func (s *Session) ensureBrowser(headless bool) error {
 
 	clearProfileLocks(s.cfg.ProfileDir)
 
+	chromePath := s.cfg.ChromePath
+	if chromePath == "" {
+		p, err := EnsureChrome(context.Background(), ChromeEnsureOptions{
+			CacheDir:     s.cfg.ChromeCacheDir,
+			AutoDownload: s.cfg.AutoDownloadChrome,
+		})
+		if err != nil {
+			return err
+		}
+		chromePath = p
+		s.cfg.ChromePath = p
+	}
+	if !looksLikeBrowser(chromePath) {
+		return fmt.Errorf("%w: chrome binary not usable: %s", ErrChromeRequired, chromePath)
+	}
+
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.UserDataDir(s.cfg.ProfileDir),
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
@@ -161,10 +180,9 @@ func (s *Session) ensureBrowser(headless bool) error {
 	} else {
 		opts = append(opts, chromedp.Flag("headless", false))
 	}
-	// Only pin a system browser when explicitly configured.
-	// Auto-using Chrome.app often collides with the user's normal Chrome / SingletonLock.
-	if s.cfg.ChromePath != "" {
-		opts = append(opts, chromedp.ExecPath(s.cfg.ChromePath))
+	// Pin dedicated Chrome for Testing when resolved — avoids colliding with user Chrome.app.
+	if chromePath != "" {
+		opts = append(opts, chromedp.ExecPath(chromePath))
 	}
 
 	allocCtx, cancel := chromedp.NewExecAllocator(context.Background(), opts...)
