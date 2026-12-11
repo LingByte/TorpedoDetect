@@ -14,22 +14,22 @@ import (
 
 // JobModel GORM 作业表。
 type JobModel struct {
-	ID          string `gorm:"column:id;primaryKey;size:64"`
-	Pool        string `gorm:"column:pool;size:64;index:idx_wp_pool_status,priority:1;not null"`
-	Kind        string `gorm:"column:kind;size:128;not null"`
-	Payload     []byte `gorm:"column:payload;type:text"`
-	Status      string `gorm:"column:status;size:32;index:idx_wp_pool_status,priority:2;not null"`
-	Attempts    int    `gorm:"column:attempts;not null;default:0"`
-	MaxAttempts int    `gorm:"column:max_attempts;not null;default:3"`
-	Priority    int    `gorm:"column:priority;not null;default:0"`
-	LastError   string `gorm:"column:last_error;type:text"`
-	Result      []byte `gorm:"column:result;type:text"`
-	ScheduledAt time.Time `gorm:"column:scheduled_at;index"`
+	ID          string     `gorm:"column:id;primaryKey;size:64"`
+	Pool        string     `gorm:"column:pool;size:64;index:idx_wp_pool_status,priority:1;not null"`
+	Kind        string     `gorm:"column:kind;size:128;not null"`
+	Payload     []byte     `gorm:"column:payload;type:text"`
+	Status      string     `gorm:"column:status;size:32;index:idx_wp_pool_status,priority:2;not null"`
+	Attempts    int        `gorm:"column:attempts;not null;default:0"`
+	MaxAttempts int        `gorm:"column:max_attempts;not null;default:3"`
+	Priority    int        `gorm:"column:priority;not null;default:0"`
+	LastError   string     `gorm:"column:last_error;type:text"`
+	Result      []byte     `gorm:"column:result;type:text"`
+	ScheduledAt time.Time  `gorm:"column:scheduled_at;index"`
 	StartedAt   *time.Time `gorm:"column:started_at"`
 	FinishedAt  *time.Time `gorm:"column:finished_at"`
-	MetaJSON    string `gorm:"column:meta;type:text"`
-	CreatedAt   time.Time `gorm:"column:created_at;autoCreateTime"`
-	UpdatedAt   time.Time `gorm:"column:updated_at;autoUpdateTime"`
+	MetaJSON    string     `gorm:"column:meta;type:text"`
+	CreatedAt   time.Time  `gorm:"column:created_at;autoCreateTime"`
+	UpdatedAt   time.Time  `gorm:"column:updated_at;autoUpdateTime"`
 }
 
 func (JobModel) TableName() string { return "workpool_jobs" }
@@ -129,17 +129,17 @@ func (s *GormStore) Get(ctx context.Context, id string) (*Job, error) {
 	return modelToJob(&m), nil
 }
 
-func (s *GormStore) ListByStatus(ctx context.Context, pool string, statuses ...Status) ([]*Job, error) {
-	sts := make([]string, len(statuses))
-	for i, st := range statuses {
-		sts[i] = string(st)
-	}
+func (s *GormStore) List(ctx context.Context, q ListQuery) ([]*Job, error) {
 	var rows []JobModel
-	q := s.db.WithContext(ctx).Where("pool = ?", pool)
-	if len(sts) > 0 {
-		q = q.Where("status IN ?", sts)
+	db := s.applyListQuery(s.db.WithContext(ctx).Model(&JobModel{}), q).
+		Order("priority DESC, created_at ASC")
+	if q.Offset > 0 {
+		db = db.Offset(q.Offset)
 	}
-	if err := q.Order("priority DESC, created_at ASC").Find(&rows).Error; err != nil {
+	if q.Limit > 0 {
+		db = db.Limit(q.Limit)
+	}
+	if err := db.Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]*Job, 0, len(rows))
@@ -147,6 +147,71 @@ func (s *GormStore) ListByStatus(ctx context.Context, pool string, statuses ...S
 		out = append(out, modelToJob(&rows[i]))
 	}
 	return out, nil
+}
+
+func (s *GormStore) Count(ctx context.Context, q ListQuery) (int64, error) {
+	var n int64
+	err := s.applyListQuery(s.db.WithContext(ctx).Model(&JobModel{}), q).Count(&n).Error
+	return n, err
+}
+
+func (s *GormStore) ListByStatus(ctx context.Context, pool string, statuses ...Status) ([]*Job, error) {
+	return s.List(ctx, ListQuery{Pool: pool, Statuses: statuses})
+}
+
+func (s *GormStore) Delete(ctx context.Context, id string) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("job_id = ?", id).Delete(&JobLogModel{}).Error; err != nil {
+			return err
+		}
+		res := tx.Where("id = ?", id).Delete(&JobModel{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (s *GormStore) DeleteByStatus(ctx context.Context, pool string, statuses ...Status) (int64, error) {
+	q := ListQuery{Pool: pool, Statuses: statuses}
+	var ids []string
+	if err := s.applyListQuery(s.db.WithContext(ctx).Model(&JobModel{}), q).
+		Pluck("id", &ids).Error; err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("job_id IN ?", ids).Delete(&JobLogModel{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id IN ?", ids).Delete(&JobModel{}).Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	return int64(len(ids)), nil
+}
+
+func (s *GormStore) applyListQuery(db *gorm.DB, q ListQuery) *gorm.DB {
+	if q.Pool != "" {
+		db = db.Where("pool = ?", q.Pool)
+	}
+	if q.Kind != "" {
+		db = db.Where("kind = ?", q.Kind)
+	}
+	if len(q.Statuses) > 0 {
+		sts := make([]string, len(q.Statuses))
+		for i, st := range q.Statuses {
+			sts[i] = string(st)
+		}
+		db = db.Where("status IN ?", sts)
+	}
+	return db
 }
 
 func (s *GormStore) AppendLog(ctx context.Context, log JobLog) error {
@@ -182,6 +247,34 @@ func (s *GormStore) ListLogs(ctx context.Context, jobID string, limit int) ([]Jo
 		return nil, err
 	}
 	return modelsToLogs(rows), nil
+}
+
+func (s *GormStore) DeleteLogs(ctx context.Context, jobID string) error {
+	return s.db.WithContext(ctx).Where("job_id = ?", jobID).Delete(&JobLogModel{}).Error
+}
+
+// ToJob 将 GORM 行转为领域 Job。
+func (m *JobModel) ToJob() *Job {
+	if m == nil {
+		return nil
+	}
+	return modelToJob(m)
+}
+
+// FromJob 用领域 Job 填充 GORM 行（新建或覆盖字段）。
+func (m *JobModel) FromJob(j *Job) {
+	if m == nil || j == nil {
+		return
+	}
+	*m = *jobToModel(j)
+}
+
+// JobModelFrom 从领域 Job 构造 GORM 行。
+func JobModelFrom(j *Job) *JobModel {
+	if j == nil {
+		return nil
+	}
+	return jobToModel(j)
 }
 
 func jobToModel(j *Job) *JobModel {

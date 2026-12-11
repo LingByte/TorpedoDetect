@@ -79,6 +79,31 @@ func TestMemoryStoreListAndLogs(t *testing.T) {
 	if len(last) != 2 || last[0].Message != "b" || last[1].Message != "c" {
 		t.Fatalf("%+v", last)
 	}
+
+	n, err := s.Count(ctx, ListQuery{Pool: "p", Statuses: []Status{StatusPending}})
+	if err != nil || n != 2 {
+		t.Fatalf("count=%d err=%v", n, err)
+	}
+	page, err := s.List(ctx, ListQuery{Pool: "p", Statuses: []Status{StatusPending}, Limit: 1, Offset: 1})
+	if err != nil || len(page) != 1 || page[0].ID != "1" {
+		t.Fatalf("%+v %v", page, err)
+	}
+	if err := s.DeleteLogs(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if logs, _ := s.ListLogs(ctx, "1", 0); len(logs) != 0 {
+		t.Fatalf("logs=%d", len(logs))
+	}
+	if err := s.Delete(ctx, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(ctx, "1"); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	deleted, err := s.DeleteByStatus(ctx, "p", StatusPending)
+	if err != nil || deleted != 1 {
+		t.Fatalf("deleted=%d err=%v", deleted, err)
+	}
 }
 
 func TestCloneJobIndependent(t *testing.T) {

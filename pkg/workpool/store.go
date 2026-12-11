@@ -12,6 +12,15 @@ import (
 	"time"
 )
 
+// ListQuery 作业列表 / 计数筛选。空字段表示不限。
+type ListQuery struct {
+	Pool     string
+	Kind     string
+	Statuses []Status
+	Limit    int // <=0 不限制
+	Offset   int // <0 当 0
+}
+
 // Store 作业与日志持久化 seam。两个适配器：MemoryStore、GormStore。
 type Store interface {
 	// Save 新建作业；ID 冲突应返回错误。
@@ -22,12 +31,22 @@ type Store interface {
 	CompareAndUpdate(ctx context.Context, job *Job, expect Status) (updated bool, err error)
 	// Get 按 ID 读取；不存在返回 ErrNotFound。
 	Get(ctx context.Context, id string) (*Job, error)
-	// ListByStatus 列出某池下指定状态的作业（恢复用）。
+	// List 按条件列出作业（priority DESC, created_at ASC）。
+	List(ctx context.Context, q ListQuery) ([]*Job, error)
+	// Count 按条件计数（忽略 Limit/Offset）。
+	Count(ctx context.Context, q ListQuery) (int64, error)
+	// ListByStatus 列出某池下指定状态的作业（恢复用）；等价于 List(ListQuery{Pool, Statuses})。
 	ListByStatus(ctx context.Context, pool string, statuses ...Status) ([]*Job, error)
+	// Delete 删除作业及其日志；不存在返回 ErrNotFound。
+	Delete(ctx context.Context, id string) error
+	// DeleteByStatus 删除某池下指定状态的作业及其日志，返回删除作业数。
+	DeleteByStatus(ctx context.Context, pool string, statuses ...Status) (int64, error)
 	// AppendLog 追加作业日志。
 	AppendLog(ctx context.Context, log JobLog) error
 	// ListLogs 按时间升序取最近 limit 条；limit<=0 表示全部。
 	ListLogs(ctx context.Context, jobID string, limit int) ([]JobLog, error)
+	// DeleteLogs 删除某作业全部日志。
+	DeleteLogs(ctx context.Context, jobID string) error
 }
 
 // ErrNotFound 作业不存在。
@@ -97,30 +116,102 @@ func (s *MemoryStore) Get(_ context.Context, id string) (*Job, error) {
 	return cloneJob(j), nil
 }
 
-func (s *MemoryStore) ListByStatus(_ context.Context, pool string, statuses ...Status) ([]*Job, error) {
+func (s *MemoryStore) List(_ context.Context, q ListQuery) ([]*Job, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	out := s.filterJobsLocked(q)
+	sortJobs(out)
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(out) {
+		return []*Job{}, nil
+	}
+	out = out[offset:]
+	if q.Limit > 0 && len(out) > q.Limit {
+		out = out[:q.Limit]
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) Count(_ context.Context, q ListQuery) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return int64(len(s.filterJobsLocked(q))), nil
+}
+
+func (s *MemoryStore) ListByStatus(ctx context.Context, pool string, statuses ...Status) ([]*Job, error) {
+	return s.List(ctx, ListQuery{Pool: pool, Statuses: statuses})
+}
+
+func (s *MemoryStore) Delete(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.jobs[id]; !ok {
+		return ErrNotFound
+	}
+	delete(s.jobs, id)
+	delete(s.logs, id)
+	return nil
+}
+
+func (s *MemoryStore) DeleteByStatus(_ context.Context, pool string, statuses ...Status) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	want := statusSet(statuses)
+	var n int64
+	for id, j := range s.jobs {
+		if pool != "" && j.Pool != pool {
+			continue
+		}
+		if len(want) > 0 {
+			if _, ok := want[j.Status]; !ok {
+				continue
+			}
+		}
+		delete(s.jobs, id)
+		delete(s.logs, id)
+		n++
+	}
+	return n, nil
+}
+
+func (s *MemoryStore) filterJobsLocked(q ListQuery) []*Job {
+	want := statusSet(q.Statuses)
+	out := make([]*Job, 0)
+	for _, j := range s.jobs {
+		if q.Pool != "" && j.Pool != q.Pool {
+			continue
+		}
+		if q.Kind != "" && j.Kind != q.Kind {
+			continue
+		}
+		if len(want) > 0 {
+			if _, ok := want[j.Status]; !ok {
+				continue
+			}
+		}
+		out = append(out, cloneJob(j))
+	}
+	return out
+}
+
+func statusSet(statuses []Status) map[Status]struct{} {
 	want := map[Status]struct{}{}
 	for _, st := range statuses {
 		want[st] = struct{}{}
 	}
-	out := make([]*Job, 0)
-	for _, j := range s.jobs {
-		if j.Pool != pool {
-			continue
-		}
-		if _, ok := want[j.Status]; !ok {
-			continue
-		}
-		out = append(out, cloneJob(j))
-	}
+	return want
+}
+
+func sortJobs(out []*Job) {
 	sort.Slice(out, func(i, k int) bool {
 		if out[i].Priority != out[k].Priority {
 			return out[i].Priority > out[k].Priority
 		}
 		return out[i].CreatedAt.Before(out[k].CreatedAt)
 	})
-	return out, nil
 }
 
 func (s *MemoryStore) AppendLog(_ context.Context, log JobLog) error {
@@ -145,6 +236,13 @@ func (s *MemoryStore) ListLogs(_ context.Context, jobID string, limit int) ([]Jo
 	out := make([]JobLog, len(logs))
 	copy(out, logs)
 	return out, nil
+}
+
+func (s *MemoryStore) DeleteLogs(_ context.Context, jobID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.logs, jobID)
+	return nil
 }
 
 func cloneJob(j *Job) *Job {

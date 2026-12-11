@@ -91,6 +91,34 @@ func TestGormStoreCRUDAndLogs(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("cas miss ok=%v err=%v", ok, err)
 	}
+
+	n, err := store.Count(ctx, workpool.ListQuery{Pool: "p"})
+	if err != nil || n != 1 {
+		t.Fatalf("count=%d err=%v", n, err)
+	}
+	page, err := store.List(ctx, workpool.ListQuery{Pool: "p", Kind: "k", Limit: 10})
+	if err != nil || len(page) != 1 {
+		t.Fatalf("%+v %v", page, err)
+	}
+	if err := store.DeleteLogs(ctx, "g1"); err != nil {
+		t.Fatal(err)
+	}
+	if logs, _ := store.ListLogs(ctx, "g1", 0); len(logs) != 0 {
+		t.Fatalf("logs=%d", len(logs))
+	}
+	m := workpool.JobModelFrom(page[0])
+	if m == nil || m.ToJob().ID != "g1" {
+		t.Fatalf("model helpers: %+v", m)
+	}
+	if err := store.Delete(ctx, "g1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Get(ctx, "g1"); !errors.Is(err, workpool.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, "g1"); !errors.Is(err, workpool.ErrNotFound) {
+		t.Fatal(err)
+	}
 }
 
 func TestNewGormStoreNil(t *testing.T) {

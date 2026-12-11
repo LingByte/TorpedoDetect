@@ -352,9 +352,57 @@ func (p *Pool) Get(ctx context.Context, id string) (*Job, error) {
 	return p.cfg.Store.Get(ctx, id)
 }
 
+// ListJobs 列出本池作业（可按状态 / Kind / 分页过滤）。
+func (p *Pool) ListJobs(ctx context.Context, q ListQuery) ([]*Job, error) {
+	q.Pool = p.cfg.Name
+	return p.cfg.Store.List(ctx, q)
+}
+
+// CountJobs 统计本池作业数。
+func (p *Pool) CountJobs(ctx context.Context, q ListQuery) (int64, error) {
+	q.Pool = p.cfg.Name
+	return p.cfg.Store.Count(ctx, q)
+}
+
+// Delete 取消（若未终态）并删除作业及其日志。
+func (p *Pool) Delete(ctx context.Context, id string) error {
+	if p.unusable.Load() {
+		return ErrUnusable
+	}
+	job, err := p.cfg.Store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if job.Pool != p.cfg.Name {
+		return ErrNotFound
+	}
+	if !job.Status.Terminal() {
+		_ = p.Cancel(ctx, id)
+	}
+	p.queue.Remove(id)
+	p.cancelJob(id)
+	return p.cfg.Store.Delete(ctx, id)
+}
+
+// DeleteByStatus 删除本池下指定状态的作业及其日志。
+func (p *Pool) DeleteByStatus(ctx context.Context, statuses ...Status) (int64, error) {
+	if p.unusable.Load() {
+		return 0, ErrUnusable
+	}
+	return p.cfg.Store.DeleteByStatus(ctx, p.cfg.Name, statuses...)
+}
+
 // Logs 读取作业日志。
 func (p *Pool) Logs(ctx context.Context, id string, limit int) ([]JobLog, error) {
 	return p.cfg.Store.ListLogs(ctx, id, limit)
+}
+
+// ClearLogs 清空某作业日志。
+func (p *Pool) ClearLogs(ctx context.Context, id string) error {
+	if _, err := p.Get(ctx, id); err != nil {
+		return err
+	}
+	return p.cfg.Store.DeleteLogs(ctx, id)
 }
 
 // Position 查询作业排队位置。
