@@ -12,17 +12,17 @@ LDFLAGS := -X main.Version=$(VERSION) -X main.BuildTime=$(BUILD_TIME) -X main.Gi
 
 all: build
 
-## build-web: 构建前端到 web/dist（供 go:embed）
+## build-web: 构建前端到 web/dist（可选，前后端分离时不需要）
 build-web:
 	@command -v bun >/dev/null 2>&1 || { echo "请先安装 bun"; exit 1; }
 	cd web && bun install --frozen-lockfile 2>/dev/null || bun install
 	cd web && bun run build
 
-## build: 先构建前端再编译一体化二进制
-build: build-web
+## build: 仅编译后端
+build:
 	go build -ldflags "$(LDFLAGS)" -o bin/$(APP) ./cmd/server
 
-## run: 本地运行（使用当前 web/dist）
+## run: 仅启动后端 API（默认 :7070）
 run:
 	go run -ldflags "$(LDFLAGS)" ./cmd/server
 

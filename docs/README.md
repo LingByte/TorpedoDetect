@@ -16,7 +16,7 @@ TorpedoDetect/
 ├── cmd/server/          # 程序入口
 ├── internal/
 │   ├── configs/         # 配置定义与加载
-│   ├── handlers/        # 路由注册 + handler 实现（含 webui）
+│   ├── handlers/        # 路由注册 + handler 实现
 │   ├── listeners/       # eventbus 监听
 │   ├── middlewares/     # 项目特定中间件
 │   ├── models/          # 雷达数据模型
@@ -34,7 +34,7 @@ TorpedoDetect/
 
 本项目采用分层架构，但不过度拆分：
 
-- **handlers**: 路由注册（`urls.go`）与 handler 实现分离；SPA 由 `handlers/webui` 托管
+- **handlers**: 路由注册（`urls.go`）与 handler 实现分离；前端独立 Vite 开发
 - **radar / goofish**: 浏览器会话爬虫（搜索 + 详情），见 [CRAWLER.md](./CRAWLER.md)
 - **models**: GORM 模型；扫描结果写入 watches / listings / scan_runs
 - **configs**: YAML + `.env`，环境变量可覆盖

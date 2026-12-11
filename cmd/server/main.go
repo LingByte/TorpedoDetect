@@ -12,8 +12,8 @@ import (
 	"github.com/LingByte/TorpedoDetect/internal/configs"
 	"github.com/LingByte/TorpedoDetect/internal/constants"
 	"github.com/LingByte/TorpedoDetect/internal/handlers"
-	"github.com/LingByte/TorpedoDetect/internal/handlers/webui"
 	localmw "github.com/LingByte/TorpedoDetect/internal/middlewares"
+	"github.com/LingByte/TorpedoDetect/internal/models"
 	"github.com/LingByte/TorpedoDetect/pkg/apidocs"
 	"github.com/LingByte/TorpedoDetect/pkg/bootstrap"
 	pkgcache "github.com/LingByte/TorpedoDetect/pkg/cache"
@@ -23,7 +23,6 @@ import (
 	"github.com/LingByte/TorpedoDetect/pkg/common/middleware"
 	"github.com/LingByte/TorpedoDetect/pkg/common/response"
 	respgin "github.com/LingByte/TorpedoDetect/pkg/common/response/gin"
-	webembed "github.com/LingByte/TorpedoDetect/web"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -91,7 +90,11 @@ func main() {
 			logger.Lg.Error("failed to init database", zap.Error(err))
 			os.Exit(1)
 		}
-		logger.Lg.Info("database connected (no domain models migrated — backend redesign)")
+		if err = db.AutoMigrate(models.All()...); err != nil {
+			logger.Lg.Error("failed to migrate models", zap.Error(err))
+			os.Exit(1)
+		}
+		logger.Lg.Info("database connected", zap.Int("models", len(models.All())))
 	}
 
 	if err = pkgcache.Init(cfg.Cache.Driver, cfg.Cache.DefaultTTL, cfg.Cache.CleanupInterval); err != nil {
@@ -170,15 +173,6 @@ func (c *httpServerComponent) Start(ctx context.Context) error {
 
 	h := handlers.New(c.cfg, *c.info, c.db)
 	h.Register(r, api)
-
-	if dist, err := webembed.DistFS(); err != nil {
-		logger.Lg.Warn("web embed unavailable", zap.Error(err))
-	} else if indexHTML, err := webembed.IndexHTML(); err != nil {
-		logger.Lg.Warn("web index unavailable", zap.Error(err))
-	} else {
-		webui.Mount(r, dist, indexHTML)
-		logger.Lg.Info("embedded web UI mounted")
-	}
 
 	c.server = &http.Server{
 		Addr:         fmt.Sprintf(":%d", c.cfg.Server.Port),
