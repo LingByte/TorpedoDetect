@@ -33,8 +33,12 @@ _Avoid_: Job、爬取任务、批次（除非特指多关键词对比批次）
 _Avoid_: 价位、档位
 
 **Session（会话）**：
-本人扫码后落在本机浏览器 Profile 中的闲鱼登录态，供页面驱动采集复用。
-_Avoid_: Cookie 文件、账号池、Token 破解
+本人扫码后落在本机浏览器 Profile 中的闲鱼登录态，供页面驱动采集复用；池内以 Profile 目录为边界登记元数据与探活态。
+_Avoid_: Cookie 文件、账号、Token 破解
+
+**SessionPool（会话池）**：
+本机维护的一组 Session，按可用态供扫描编排租借与归还。
+_Avoid_: 账号池、Cookie 池、代理池
 
 ## 参考项目
 

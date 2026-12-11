@@ -2,4 +2,7 @@
 
 package constants
 
-// Database table names will be reintroduced with the new domain model.
+// Database table names (keep in sync with models TableName()).
+const (
+	TableSession = "sessions"
+)
