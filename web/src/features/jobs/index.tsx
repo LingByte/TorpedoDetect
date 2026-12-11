@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
+import { getRouteApi } from '@tanstack/react-router'
 import { RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ConfigDrawer } from '@/components/config-drawer'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { DataTablePagination } from '@/components/data-table'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
@@ -15,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useServerPagination } from '@/hooks/use-server-pagination'
 import { ApiError } from '@/lib/api'
 import {
   deleteJob,
@@ -35,22 +38,34 @@ const STATUS_FILTERS = [
   { value: 'cancelled', label: '已取消' },
 ]
 
+const routeApi = getRouteApi('/_authenticated/jobs/')
+
 export function Jobs() {
+  const search = routeApi.useSearch()
+  const navigate = routeApi.useNavigate()
   const [jobs, setJobs] = useState<Job[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
-  const [status, setStatus] = useState('all')
   const [logsJob, setLogsJob] = useState<Job | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Job | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [purging, setPurging] = useState(false)
+
+  const status = search.status ?? 'all'
+
+  const { table, page, pageSize } = useServerPagination({
+    search,
+    navigate,
+    total,
+  })
 
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
       const data = await listJobs({
         status: status === 'all' ? undefined : status,
-        limit: 100,
+        page,
+        size: pageSize,
       })
       setJobs(data?.list ?? [])
       setTotal(data?.total ?? 0)
@@ -59,7 +74,7 @@ export function Jobs() {
     } finally {
       setLoading(false)
     }
-  }, [status])
+  }, [status, page, pageSize])
 
   useEffect(() => {
     void refresh()
@@ -113,7 +128,18 @@ export function Jobs() {
             </p>
           </div>
           <div className='flex flex-wrap items-center gap-2'>
-            <Select value={status} onValueChange={setStatus}>
+            <Select
+              value={status}
+              onValueChange={(value) => {
+                navigate({
+                  search: (prev) => ({
+                    ...prev,
+                    status: value === 'all' ? undefined : value,
+                    page: undefined,
+                  }),
+                })
+              }}
+            >
               <SelectTrigger className='w-[140px]'>
                 <SelectValue placeholder='状态' />
               </SelectTrigger>
@@ -151,11 +177,14 @@ export function Jobs() {
             加载中…
           </div>
         ) : (
-          <JobsCards
-            jobs={jobs}
-            onLogs={setLogsJob}
-            onDelete={setDeleteTarget}
-          />
+          <>
+            <JobsCards
+              jobs={jobs}
+              onLogs={setLogsJob}
+              onDelete={setDeleteTarget}
+            />
+            <DataTablePagination table={table} />
+          </>
         )}
       </Main>
 

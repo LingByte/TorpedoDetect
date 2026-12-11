@@ -68,6 +68,8 @@ export function listJobs(params?: {
   pool?: string
   kind?: string
   status?: string
+  page?: number
+  size?: number
   limit?: number
   offset?: number
 }) {
@@ -75,6 +77,8 @@ export function listJobs(params?: {
   if (params?.pool) qs.set('pool', params.pool)
   if (params?.kind) qs.set('kind', params.kind)
   if (params?.status) qs.set('status', params.status)
+  if (params?.page != null) qs.set('page', String(params.page))
+  if (params?.size != null) qs.set('size', String(params.size))
   if (params?.limit != null) qs.set('limit', String(params.limit))
   if (params?.offset != null) qs.set('offset', String(params.offset))
   const q = qs.toString()

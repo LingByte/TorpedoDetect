@@ -1,11 +1,8 @@
-import { Link } from '@tanstack/react-router'
-import { Bell, ChevronsUpDown, Settings } from 'lucide-react'
+import { ChevronsUpDown } from 'lucide-react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -67,20 +64,9 @@ export function NavUser({ user }: NavUserProps) {
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuItem asChild>
-                <Link to='/settings'>
-                  <Settings />
-                  Settings
-                </Link>
-              </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <Link to='/settings/notifications'>
-                  <Bell />
-                  Notifications
-                </Link>
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
+            <div className='text-muted-foreground px-2 py-1.5 text-xs'>
+              本机工作台，无登录用户 / 设置页。
+            </div>
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>

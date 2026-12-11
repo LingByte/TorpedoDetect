@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,7 +14,9 @@ import { ApiError } from '@/lib/api'
 import {
   cancelSessionQRLogin,
   getSessionQRLogin,
+  sessionDisplayName,
   startSessionQRLogin,
+  type LoginQRResult,
   type Session,
 } from '../api'
 
@@ -22,6 +25,37 @@ type QrLoginDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   onDone: () => void
+}
+
+const IN_PROGRESS = new Set([
+  'waiting_scan',
+  'scanned',
+  'confirming',
+])
+
+function statusHint(job: Pick<LoginQRResult, 'status' | 'message' | 'remainSec'>) {
+  const base =
+    job.message ||
+    ({
+      waiting_scan: '请用闲鱼 App 扫码',
+      scanned: '已扫码，请在手机上确认登录',
+      confirming: '正在完成登录…',
+      confirmed: '登录成功',
+      expired: '二维码已过期',
+      failed: '扫码失败',
+      cancelled: '已取消',
+      idle: '',
+    }[job.status] ??
+      job.status)
+
+  if (
+    IN_PROGRESS.has(job.status) &&
+    typeof job.remainSec === 'number' &&
+    job.remainSec >= 0
+  ) {
+    return `${base}（剩余 ${job.remainSec}s）`
+  }
+  return base
 }
 
 export function QrLoginDialog({
@@ -36,6 +70,7 @@ export function QrLoginDialog({
   const [loading, setLoading] = useState(false)
   const pollRef = useRef<number | null>(null)
   const sessionId = session?.id
+  const inProgress = IN_PROGRESS.has(status)
 
   const stopPoll = () => {
     if (pollRef.current != null) {
@@ -44,54 +79,58 @@ export function QrLoginDialog({
     }
   }
 
-  const applyJob = (job: {
-    status: string
-    message?: string
-    qrPngBase64?: string
-  }) => {
+  const applyJob = (job: LoginQRResult) => {
     setStatus(job.status)
-    if (job.message) setMessage(job.message)
+    setMessage(statusHint(job))
     if (job.qrPngBase64) setQrBase64(job.qrPngBase64)
+  }
+
+  const finishTerminal = (job: LoginQRResult) => {
+    stopPoll()
+    if (job.status === 'confirmed') {
+      toast.success('扫码登录成功')
+      onDone()
+      onOpenChange(false)
+      return
+    }
+    if (job.status === 'cancelled') {
+      toast.message(job.message || '已取消扫码')
+      onDone()
+      return
+    }
+    toast.error(job.message || '扫码登录未完成')
+    onDone()
   }
 
   const startPoll = (id: string) => {
     stopPoll()
-    pollRef.current = window.setInterval(async () => {
+    const tick = async () => {
       try {
         const job = await getSessionQRLogin(id)
         applyJob(job)
-
-        if (job.status === 'confirmed') {
-          stopPoll()
-          toast.success('扫码登录成功')
-          onDone()
-          onOpenChange(false)
-          return
-        }
-        if (job.status === 'cancelled') {
-          stopPoll()
-          toast.message(job.message || '已取消扫码')
-          onDone()
-          return
-        }
-        if (job.status === 'failed' || job.status === 'expired') {
-          stopPoll()
-          toast.error(job.message || '扫码登录未完成')
-          onDone()
+        if (
+          job.status === 'confirmed' ||
+          job.status === 'cancelled' ||
+          job.status === 'failed' ||
+          job.status === 'expired'
+        ) {
+          finishTerminal(job)
         }
       } catch (err) {
         stopPoll()
         toast.error(err instanceof ApiError ? err.message : '轮询登录状态失败')
       }
-    }, 2000)
+    }
+    void tick()
+    pollRef.current = window.setInterval(() => void tick(), 1000)
   }
 
   const startLogin = async (id: string) => {
     setLoading(true)
-    setMessage('')
+    setMessage('正在获取二维码…')
     try {
       const existing = await getSessionQRLogin(id)
-      if (existing.status === 'waiting_scan' && existing.qrPngBase64) {
+      if (IN_PROGRESS.has(existing.status) && existing.qrPngBase64) {
         applyJob(existing)
         startPoll(id)
         return
@@ -103,11 +142,10 @@ export function QrLoginDialog({
         setQrBase64(result.qrPngBase64 || null)
         startPoll(id)
       } catch (err) {
-        // StrictMode / 重复点击时可能已有进行中的任务
         if (err instanceof ApiError && err.code === 1004) {
           const job = await getSessionQRLogin(id)
           applyJob(job)
-          if (job.qrPngBase64) startPoll(id)
+          if (job.qrPngBase64 || IN_PROGRESS.has(job.status)) startPoll(id)
           return
         }
         throw err
@@ -115,6 +153,7 @@ export function QrLoginDialog({
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '启动扫码失败')
       setStatus('failed')
+      setMessage(err instanceof ApiError ? err.message : '启动扫码失败')
     } finally {
       setLoading(false)
     }
@@ -122,7 +161,7 @@ export function QrLoginDialog({
 
   const handleCancel = async () => {
     stopPoll()
-    if (sessionId && status === 'waiting_scan') {
+    if (sessionId && inProgress) {
       try {
         await cancelSessionQRLogin(sessionId)
       } catch {
@@ -160,7 +199,7 @@ export function QrLoginDialog({
           <DialogTitle>扫码登录</DialogTitle>
           <DialogDescription>
             {session
-              ? `会话「${session.name}」— 请用闲鱼 App 扫码确认`
+              ? `会话「${sessionDisplayName(session)}」— 请用闲鱼 App 扫码确认`
               : '请用闲鱼 App 扫码确认'}
           </DialogDescription>
         </DialogHeader>
@@ -170,28 +209,54 @@ export function QrLoginDialog({
             <img
               src={`data:image/png;base64,${qrBase64}`}
               alt='登录二维码'
-              className='size-56 rounded-md border bg-white p-2'
+              className={`size-56 rounded-md border bg-white p-2 ${
+                status === 'scanned' || status === 'confirming'
+                  ? 'opacity-80'
+                  : ''
+              }`}
             />
           ) : (
             <div className='flex size-56 items-center justify-center rounded-md border border-dashed text-sm text-muted-foreground'>
-              {loading ? '正在生成二维码…' : '暂无二维码'}
+              {loading ? (
+                <span className='inline-flex items-center gap-2'>
+                  <Loader2 className='size-4 animate-spin' />
+                  正在生成二维码…
+                </span>
+              ) : (
+                '暂无二维码'
+              )}
             </div>
           )}
-          <p className='text-center text-sm text-muted-foreground'>
-            {message ||
-              (status === 'waiting_scan'
-                ? '等待扫码确认…'
-                : status === 'idle'
-                  ? ''
-                  : status)}
-          </p>
+          <div className='space-y-1 text-center'>
+            <p className='inline-flex items-center justify-center gap-2 text-sm text-muted-foreground'>
+              {inProgress ? (
+                <Loader2 className='size-3.5 animate-spin' />
+              ) : null}
+              {message ||
+                (status === 'idle' ? '' : status)}
+            </p>
+            {status === 'scanned' ? (
+              <p className='text-xs text-amber-700 dark:text-amber-400'>
+                已检测到扫码，请在闲鱼 App 点确认
+              </p>
+            ) : null}
+            {status === 'confirming' ? (
+              <p className='text-xs text-sky-700 dark:text-sky-400'>
+                确认成功，正在写入本机登录态
+              </p>
+            ) : null}
+          </div>
         </div>
 
         <DialogFooter className='gap-2 sm:justify-between'>
-          <Button type='button' variant='outline' onClick={() => void handleCancel()}>
-            {status === 'waiting_scan' ? '取消' : '关闭'}
+          <Button
+            type='button'
+            variant='outline'
+            onClick={() => void handleCancel()}
+          >
+            {inProgress ? '取消' : '关闭'}
           </Button>
-          {status !== 'waiting_scan' && status !== 'confirmed' && sessionId && (
+          {!inProgress && status !== 'confirmed' && sessionId && (
             <Button
               type='button'
               disabled={loading}

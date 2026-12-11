@@ -1,14 +1,10 @@
-import { Link } from '@tanstack/react-router'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 
@@ -28,19 +24,14 @@ export function ProfileDropdown() {
           <div className='flex flex-col gap-1.5'>
             <p className='text-sm leading-none font-medium'>TorpedoDetect</p>
             <p className='text-xs leading-none text-muted-foreground'>
-              本机雷达控制台
+              本机雷达控制台 · 无账号体系
             </p>
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuItem asChild>
-            <Link to='/settings'>
-              Settings
-              <DropdownMenuShortcut>⌘S</DropdownMenuShortcut>
-            </Link>
-          </DropdownMenuItem>
-        </DropdownMenuGroup>
+        <div className='text-muted-foreground px-2 py-1.5 text-xs'>
+          主题与布局用右上角开关；采集走会话池与任务池。
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   )

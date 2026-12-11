@@ -49,10 +49,14 @@ export type UpdateSessionInput = {
 
 export type LoginQRResult = {
   sessionId: string
+  /** waiting_scan | scanned | confirming | confirmed | expired | failed | cancelled | idle */
   status: string
+  phase?: string
   qrPngBase64?: string
   qrPath?: string
   timeoutSec: number
+  elapsedSec?: number
+  remainSec?: number
   message?: string
 }
 
@@ -66,12 +70,18 @@ export function sessionDisplayName(s: Session) {
 export function listSessions(params?: {
   status?: string
   enabled?: string
+  page?: number
+  size?: number
 }) {
   const qs = new URLSearchParams()
   if (params?.status) qs.set('status', params.status)
   if (params?.enabled) qs.set('enabled', params.enabled)
+  if (params?.page) qs.set('page', String(params.page))
+  if (params?.size) qs.set('size', String(params.size))
   const q = qs.toString()
-  return apiRequest<Session[]>(`/api/v1/sessions${q ? `?${q}` : ''}`)
+  return apiRequest<{ list: Session[]; total: number }>(
+    `/api/v1/sessions${q ? `?${q}` : ''}`
+  )
 }
 
 export function createSession(input: CreateSessionInput = {}) {

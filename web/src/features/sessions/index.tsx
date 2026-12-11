@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
+import { getRouteApi } from '@tanstack/react-router'
 import { QrCode, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { ConfigDrawer } from '@/components/config-drawer'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { DataTablePagination } from '@/components/data-table'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
+import { useServerPagination } from '@/hooks/use-server-pagination'
 import { ApiError } from '@/lib/api'
 import {
   createSession,
@@ -22,8 +25,13 @@ import {
 import { QrLoginDialog } from './components/qr-login-dialog'
 import { SessionsCards } from './components/sessions-cards'
 
+const routeApi = getRouteApi('/_authenticated/sessions/')
+
 export function Sessions() {
+  const search = routeApi.useSearch()
+  const navigate = routeApi.useNavigate()
   const [sessions, setSessions] = useState<Session[]>([])
+  const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [healthIds, setHealthIds] = useState<Set<string>>(() => new Set())
@@ -32,17 +40,24 @@ export function Sessions() {
   const [deleteTarget, setDeleteTarget] = useState<Session | null>(null)
   const [deleting, setDeleting] = useState(false)
 
+  const { table, page, pageSize } = useServerPagination({
+    search,
+    navigate,
+    total,
+  })
+
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const rows = await listSessions()
-      setSessions(rows ?? [])
+      const data = await listSessions({ page, size: pageSize })
+      setSessions(data?.list ?? [])
+      setTotal(data?.total ?? 0)
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '加载会话失败')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [page, pageSize])
 
   useEffect(() => {
     void refresh()
@@ -129,6 +144,7 @@ export function Sessions() {
             <h2 className='text-2xl font-bold tracking-tight'>会话池</h2>
             <p className='text-muted-foreground'>
               扫码添加闲鱼登录态，供扫描租借复用。
+              {total > 0 ? ` 共 ${total} 条` : ''}
             </p>
           </div>
           <div className='flex items-center gap-2'>
@@ -153,15 +169,18 @@ export function Sessions() {
             加载中…
           </div>
         ) : (
-          <SessionsCards
-            sessions={sessions}
-            busyId={busyId}
-            healthIds={healthIds}
-            onQrLogin={setQrSession}
-            onHealth={(s) => void handleHealth(s)}
-            onToggleEnabled={(s) => void handleToggleEnabled(s)}
-            onDelete={setDeleteTarget}
-          />
+          <>
+            <SessionsCards
+              sessions={sessions}
+              busyId={busyId}
+              healthIds={healthIds}
+              onQrLogin={setQrSession}
+              onHealth={(s) => void handleHealth(s)}
+              onToggleEnabled={(s) => void handleToggleEnabled(s)}
+              onDelete={setDeleteTarget}
+            />
+            <DataTablePagination table={table} />
+          </>
         )}
       </Main>
 
