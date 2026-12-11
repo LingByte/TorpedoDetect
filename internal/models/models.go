@@ -9,5 +9,14 @@ package models
 func All() []any {
 	return []any{
 		&Session{},
+		&Track{},
+		&Merchant{},
+		&MerchantFollow{},
+		&Listing{},
+		&ListingSnapshot{},
+		&Watch{},
+		&ScanRun{},
+		&LexiconTerm{},
+		&OpportunityBriefRow{},
 	}
 }
