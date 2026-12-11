@@ -1,0 +1,4 @@
+{
+  "ret": ["SUCCESS::调用成功"],
+  "data": "{\"itemDO\":{\"title\":\"字符串data\",\"desc\":\"九成新<br/>包邮\",\"soldPrice\":\"128.5\",\"wantCnt\":3,\"browseCnt\":40,\"collectCnt\":1,\"stuffStatus\":\"几乎全新\",\"picUrl\":\"//img.example.com/x.jpg\"},\"sellerDO\":{\"nick\":\"卖家A\",\"city\":\"上海\",\"userId\":\"99\"}}"
+}

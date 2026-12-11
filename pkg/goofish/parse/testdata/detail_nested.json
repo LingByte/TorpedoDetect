@@ -1,0 +1,30 @@
+{
+  "ret": ["SUCCESS::调用成功"],
+  "data": {
+    "open": {
+      "item": {
+        "itemDO": {
+          "title": "嵌套详情机",
+          "wantCnt": 8,
+          "browseCnt": 120,
+          "soldPrice": "99",
+          "richTextDesc": "<p>正文在嵌套里</p>",
+          "stuffStatus": {
+            "propertyText": "成色",
+            "valueText": "几乎全新",
+            "text": "几乎全新"
+          },
+          "imageInfos": [
+            {"url": "//img.alicdn.com/a.jpg"},
+            {"url": "https://img.alicdn.com/b.jpg"}
+          ]
+        },
+        "sellerDO": {
+          "nick": "测试卖家",
+          "city": "杭州",
+          "sellerId": 2218307652680
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "ret": ["SUCCESS::调用成功"],
+  "data": {
+    "totalCount": 2,
+    "nextPage": true,
+    "nextPageNum": "2",
+    "nextPageModel": "model-token",
+    "itemGroupList": [
+      {"groupId": 47664662, "groupName": "综合", "itemNumber": 2, "groupType": 0, "defaultGroup": true},
+      {"groupId": 47664663, "groupName": "在售", "itemNumber": 2, "groupType": 0, "defaultGroup": true},
+      {"groupId": 47664664, "groupName": "已售出", "itemNumber": 0, "groupType": 1, "defaultGroup": true}
+    ],
+    "cardList": [
+      {
+        "cardType": 1003,
+        "cardData": {
+          "id": "1107126093131",
+          "title": "初号机主题机械键盘 紫绿撞色",
+          "priceInfo": {"preText": "¥", "price": "162"},
+          "picInfo": {"picUrl": "http://img.alicdn.com/bao/uploaded/i1/demo.jpg"},
+          "detailParams": {
+            "itemId": "1107126093131",
+            "title": "初号机主题机械键盘 紫绿撞色",
+            "soldPrice": "162"
+          }
+        }
+      },
+      {
+        "cardType": 1003,
+        "cardData": {
+          "id": "1105032899153",
+          "title": "情书75v2单模套件",
+          "priceInfo": {"price": "617"},
+          "picInfo": {"picUrl": "//img.alicdn.com/i2/demo2.jpg"},
+          "detailParams": {"itemId": "1105032899153", "soldPrice": "617"}
+        }
+      }
+    ]
+  }
+}

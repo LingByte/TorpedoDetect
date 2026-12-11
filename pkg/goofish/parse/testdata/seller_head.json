@@ -1,0 +1,30 @@
+{
+  "ret": ["SUCCESS::调用成功"],
+  "data": {
+    "baseInfo": {
+      "kcUserId": "2218307652680",
+      "self": false,
+      "tags": {
+        "real_name_certification_77": true,
+        "idle_zhima_zheng": true
+      }
+    },
+    "module": {
+      "base": {
+        "displayName": "大狗我叫叫叫",
+        "ipLocation": "菏泽",
+        "introduction": "只出闲置键盘",
+        "avatar": {"avatar": "https://img.alicdn.com/avatar.jpg"},
+        "ylzTags": [
+          {"text": "鱼力值较好", "attributes": {"role": "seller", "level": "2"}}
+        ]
+      },
+      "social": {"followers": 12, "following": 3, "followStatus": 0},
+      "tabs": {
+        "item": {"number": 8},
+        "rate": {"number": 5}
+      },
+      "shop": null
+    }
+  }
+}
