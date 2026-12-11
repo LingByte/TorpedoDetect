@@ -39,7 +39,7 @@ HTTP REST API 服务，基于 ling-base bootstrap 框架。
 | 模块 | pkg 包 | 默认后端 | 切换方式 |
 |------|--------|----------|----------|
 | 对象存储 (stores) | `pkg/storage` | local（本地文件系统） | `go get stores/s3` + 修改 `storage.driver` + 在 `pkg/storage.Init()` 加 case |
-| 缓存 (cache) | `pkg/cache` | memory（进程内） | `go get cache/redis` + 修改 `cache.driver` + 在 `pkg/cache.Init()` 加 case |
+| 缓存 (cache) | `pkg/cache` | memory（进程内，接口+实现已合并） | `cache.RegisterDriver` 或 `Init` switch 扩展 |
 | 分布式锁 (lock) | `pkg/lock` | memory（进程内） | `go get lock/redis` + 修改 `lock.driver` + 在 `pkg/lock.Init()` 加 case |
 | 重试 (retry) | `pkg/retry` | 指数退避 + 抖动 | 修改 `retry.*` 配置项 |
 | 限流 (limiter) | middleware | 令牌桶 | 修改 `rateLimit.*` 配置项 |
