@@ -12,16 +12,12 @@ import (
 
 // Health returns the overall health status.
 func (h *Handlers) Health(c *gin.Context) {
-	out := gin.H{
+	respgin.Success(c, gin.H{
 		"status":  "healthy",
 		"uptime":  time.Since(h.startTime).String(),
 		"env":     h.cfg.App.Environment,
 		"version": h.info.Version,
-	}
-	if h.scans != nil {
-		out["radar"] = h.scans.HealthSnapshot()
-	}
-	respgin.Success(c, out)
+	})
 }
 
 // Liveness is the Kubernetes liveness probe endpoint.
@@ -40,14 +36,6 @@ func (h *Handlers) Readiness(c *gin.Context) {
 			detail["database"] = "down"
 		} else {
 			detail["database"] = "up"
-		}
-	}
-	if h.scans != nil {
-		snap := h.scans.HealthSnapshot()
-		detail["radar"] = snap
-		if avail, ok := snap["hasAvailable"].(bool); ok && !avail {
-			// Still ready to serve API; scanners may be cooling down.
-			detail["scanCapacity"] = "degraded"
 		}
 	}
 	if !ready {

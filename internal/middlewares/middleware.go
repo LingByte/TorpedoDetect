@@ -10,16 +10,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// RateLimit is a token bucket rate limiting middleware (ling-base/common/limiter/tokenbucket).
-// Each IP gets an independent token bucket, supporting QPS + burst traffic.
+// RateLimit is a token-bucket middleware. Disabled when cfg.Enabled is false.
 func RateLimit(cfg configs.RateLimitConfig) gin.HandlerFunc {
 	if !cfg.Enabled || cfg.RPS <= 0 {
 		return func(c *gin.Context) { c.Next() }
 	}
 
-	// Global token bucket (per-IP bucketing can be extended with keycount)
 	limiter := tokenbucket.New(cfg.RPS, cfg.Burst)
-
 	return func(c *gin.Context) {
 		if err := limiter.Acquire(c.Request.Context(), nil); err != nil {
 			c.JSON(http.StatusTooManyRequests, gin.H{

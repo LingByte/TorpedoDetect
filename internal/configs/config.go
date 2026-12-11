@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -159,7 +160,7 @@ type StorageConfig struct {
 	MirrorImages  bool   `yaml:"mirrorImages"`  // re-host listing images into object storage
 }
 
-// CacheConfig holds cache configuration (ling-base/common/cache).
+// CacheConfig holds cache configuration for pkg/cache.
 // Default backend is memory (in-process, zero external dependencies).
 type CacheConfig struct {
 	Driver          string `yaml:"driver"`          // memory | redis | bigcache | freecache | ristretto
@@ -613,6 +614,12 @@ func InitDB(cfg DatabaseConfig) (*gorm.DB, error) {
 	case "postgres":
 		dialector = postgres.Open(cfg.DSN)
 	case "sqlite":
+		// Ensure parent dir exists (e.g. data/app.db → mkdir data/).
+		if dir := filepath.Dir(cfg.DSN); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return nil, fmt.Errorf("create sqlite dir %s: %w", dir, err)
+			}
+		}
 		dialector = sqlite.Open(cfg.DSN)
 	default:
 		return nil, fmt.Errorf("unsupported database driver: %s", cfg.Driver)
