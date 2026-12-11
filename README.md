@@ -19,7 +19,7 @@ HTTP REST API 服务，基于 ling-base bootstrap 框架。
 - 结构化日志 (zap + lumberjack 轮转)
 - 统一响应封装 (ling-base/common/response)
 - 数据校验 (ling-base/common/validate，结构体标签驱动)
-- 对象存储 (ling-base/stores，默认 local 后端，可切换 S3/OSS/COS/MinIO 等)
+- 对象存储 (`pkg/stores`，默认 local，可切换 S3/OSS/COS/MinIO/Kodo/TOS/OBS/KS3 等)
 - 文件上传/下载 API (/api/v1/files)
 - 缓存 (ling-base/common/cache，默认 memory 后端，可切换 Redis)
 - 分布式锁 (ling-base/common/lock，默认 memory 后端，可切换 Redis/Etcd)
@@ -215,7 +215,7 @@ TorpedoDetect/
 │   └── types/
 │       └── types.go             # 通用 DTO（请求/响应结构体、分页参数）
 ├── pkg/                         # 可被外部引用的通用封装（包级单例）
-│   ├── storage/storage.go       # 对象存储封装（ling-base/stores，默认 local）
+│   ├── stores/                  # 对象存储（local/s3/oss/cos/minio/kodo/tos/obs/ks3）
 │   ├── cache/cache.go           # 缓存封装（ling-base/common/cache，默认 memory）
 │   ├── lock/lock.go             # 分布式锁封装（ling-base/common/lock，默认 memory）
 │   ├── retry/retry.go           # 重试策略封装（ling-base/common/retry）

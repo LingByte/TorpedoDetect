@@ -69,8 +69,15 @@
 | `cmd/server` | 本机 API 服务 | 不 embed 前端；入口保持薄 |
 | `cmd/goofish-search` | 闲鱼采集 CLI（登录/搜索/详情/卖家） | Profile 默认 `data/goofish-profile` |
 | `cmd/workpool-demo` | 协程池试用 | 非生产入口 |
+| `cmd/relay-demo` | LLM relay 试用（Chat / Stream） | 非生产入口 |
 | `pkg/goofish` | Collector：session / parse / browser / chrome | 人机验证，不自动过滑块 |
 | `pkg/workpool` | 可持久化协程池 | 扫描编排可复用 |
+| `pkg/stores` | 对象存储（local/s3/oss/cos/minio/kodo/tos/obs/ks3） | 同一模块，无嵌套 go.mod |
+| `pkg/relay` | 统一 LLM 中继（40+ channel） | 同一模块；依赖 `pkg/common/*` |
+| `internal/engine` | 商机多 Agent（Scout/Enrich/Rival/Watcher…） | Session 租约 + goofish |
+| `internal/market` | Heat/机会分/词网/Risk/Brief | Analyst 走 pkg/relay |
+| `pkg/common/netutil` | HTTP/DNS/探活工具 | 无嵌套 go.mod |
+| `pkg/common/retry` | 重试 + 熔断接口 | 无嵌套 go.mod |
 | `pkg/cache` | 进程缓存（memory） | `RegisterDriver` 扩展 |
 | `internal/models` | 领域实体；已有 `Session`（会话池登记） | Cookie 不入库；认证在 ProfileDir |
 | `internal/handlers` | HTTP / OpenAPI；工作台 API | 无 User/Tenant；可选本机 API Token |
@@ -121,5 +128,6 @@ make tidy && make run                 # 仅后端 API（:7070）
 cd web && bun install && bun run dev  # 前端 Vite（代理 /api）
 make test && make lint
 go run ./cmd/goofish-search -q 键盘 -login
-go test ./pkg/goofish/... ./pkg/workpool/... ./internal/models/...
+go run ./cmd/relay-demo -key=sk-xxx -model=gpt-4o-mini
+go test ./pkg/goofish/... ./pkg/workpool/... ./pkg/relay/... ./internal/models/...
 ```
