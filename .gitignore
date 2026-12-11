@@ -38,8 +38,10 @@ configs/.env.local
 # Build
 /tmp/
 vendor/
-data/
+/data/
 logs/
+.agent-diff.txt
+.review-diff.txt
 
 # Uploads (local storage backend) — 目录由 stores/local 自动创建
 /uploads/
