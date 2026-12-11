@@ -5,6 +5,7 @@ package configs
 import (
 	"bufio"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 // Config holds all application configuration.
@@ -40,16 +42,34 @@ type Config struct {
 }
 
 // RadarConfig configures Xianyu/Goofish radar collection.
+// Goofish 采集一律投递三个独立协程池（listing / detail / merchant），HTTP 不阻塞等待。
+// 默认各池 1 worker，降低风控触发概率。
 type RadarConfig struct {
 	ProfileDir     string `yaml:"profileDir"`     // default/legacy browser profile (migrated into session pool)
 	Headless       bool   `yaml:"headless"`       // headless browser for scans
 	CallInterval   string `yaml:"callInterval"`   // min gap between search mtop calls
 	DetailInterval string `yaml:"detailInterval"` // min gap between detail enrich calls (longer = safer)
-	ScanWorkers    int    `yaml:"scanWorkers"`    // concurrent scan workers (capped by available sessions)
-	ScanQueueSize  int    `yaml:"scanQueueSize"`  // hard queue capacity
+	ScanWorkers    int    `yaml:"scanWorkers"`    // legacy; prefer ListWorkers
+	ScanQueueSize  int    `yaml:"scanQueueSize"`  // hard queue capacity per pool
 	MaxEnrich      int    `yaml:"maxEnrich"`      // max listings to detail-enrich per scan
 	DebugDetail    bool   `yaml:"debugDetail"`    // enable GET /debug/detail (default true in dev)
 	DelistMisses   int    `yaml:"delistMisses"`   // consecutive keyword misses before delisted event
+
+	// 三池并发（建议保持 1，吃操作 / 易风控）
+	ListWorkers     int `yaml:"listWorkers"`     // 商品列表池 workers，默认 1
+	DetailWorkers   int `yaml:"detailWorkers"`   // 商品详情池 workers，默认 1
+	MerchantWorkers int `yaml:"merchantWorkers"` // 商家信息池 workers，默认 1
+
+	// 冷启动后自动订阅阈值（商家画像）
+	AutoFollowMinItems int `yaml:"autoFollowMinItems"` // 在售数下限，默认 5
+	AutoFollowMinSold  int `yaml:"autoFollowMinSold"`  // 已售下限，默认 0
+
+	// 后台稳态调度：到期 Scout / Watch / 待详情 enrich
+	SchedulerEnabled     bool   `yaml:"schedulerEnabled"`     // 默认 true
+	SchedulerInterval    string `yaml:"schedulerInterval"`    // 轮询间隔，默认 60s
+	SchedulerScoutLimit  int    `yaml:"schedulerScoutLimit"`  // 每轮最多入队 Scout 数
+	SchedulerWatchLimit  int    `yaml:"schedulerWatchLimit"`  // 每轮最多入队盯盘数
+	SchedulerEnrichLimit int    `yaml:"schedulerEnrichLimit"` // 每轮待详情 enrich 上限
 }
 
 // NotifyConfig pushes merchant activity to an external webhook.
@@ -60,13 +80,15 @@ type NotifyConfig struct {
 	Events     []string `yaml:"events"`  // empty = all (new_listing, price_drop, delisted)
 }
 
-// AIConfig is OpenAI-compatible chat settings for OpportunityBrief.
+// AIConfig is chat settings for OpportunityBrief / LexiconTerm 抽取。
+// Provider: openai（Chat Completions）| anthropic（Messages，含 MiniMax Anthropic 兼容端）。
 type AIConfig struct {
-	Enabled bool   `yaml:"enabled"`
-	BaseURL string `yaml:"baseURL"` // e.g. https://api.openai.com/v1
-	APIKey  string `yaml:"apiKey"`
-	Model   string `yaml:"model"`
-	Timeout string `yaml:"timeout"` // e.g. 45s
+	Enabled  bool   `yaml:"enabled"`
+	Provider string `yaml:"provider"` // openai | anthropic
+	BaseURL  string `yaml:"baseURL"`  // e.g. https://api.openai.com/v1 或 https://api.minimaxi.com/anthropic
+	APIKey   string `yaml:"apiKey"`
+	Model    string `yaml:"model"`
+	Timeout  string `yaml:"timeout"` // e.g. 45s
 }
 
 type ServerConfig struct {
@@ -144,11 +166,11 @@ type AppConfig struct {
 	Environment string `yaml:"environment"` // dev, test, prod (maps to constants.ENV_DEV / ENV_PROD)
 }
 
-// StorageConfig holds object storage configuration (ling-base/stores).
-// Default backend is local (local filesystem, zero cloud SDK dependency).
-// Qiniu: driver=kodo|qiniu, root=bucket; prefer env QINIU_* / STORAGE_KIND (do not commit secrets).
+// StorageConfig holds object storage configuration (pkg/stores).
+// Default backend is local filesystem; switch driver for cloud vendors.
+// Prefer env for secrets (do not commit keys).
 type StorageConfig struct {
-	Driver        string `yaml:"driver"`        // local | kodo | qiniu | s3 | oss | cos | minio | …
+	Driver        string `yaml:"driver"`        // local | kodo | qiniu | s3 | oss | cos | minio | tos | obs | ks3 | …
 	Root          string `yaml:"root"`          // local: root directory; cloud: bucket name
 	Region        string `yaml:"region"`        // cloud storage region (qiniu: huanan/huabei/…)
 	Endpoint      string `yaml:"endpoint"`      // custom endpoint (MinIO / S3-compatible)
@@ -275,15 +297,25 @@ func Default() *Config {
 			StatusCode:     503,
 		},
 		Radar: RadarConfig{
-			ProfileDir:     "data/goofish-profile",
-			Headless:       true,
-			CallInterval:   "800ms",
-			DetailInterval: "8s",
-			ScanWorkers:    2,
-			ScanQueueSize:  32,
-			MaxEnrich:      30,
-			DebugDetail:    true,
-			DelistMisses:   2,
+			ProfileDir:         "data/goofish-profile",
+			Headless:           true,
+			CallInterval:       "800ms",
+			DetailInterval:     "8s",
+			ScanWorkers:        2,
+			ScanQueueSize:      32,
+			MaxEnrich:          20,
+			DebugDetail:        true,
+			DelistMisses:       2,
+			ListWorkers:        1,
+			DetailWorkers:      1,
+			MerchantWorkers:    1,
+			AutoFollowMinItems:   5,
+			AutoFollowMinSold:    0,
+			SchedulerEnabled:     true,
+			SchedulerInterval:    "60s",
+			SchedulerScoutLimit:  3,
+			SchedulerWatchLimit:  2,
+			SchedulerEnrichLimit: 10,
 		},
 		Notify: NotifyConfig{
 			Enabled:    false,
@@ -292,11 +324,12 @@ func Default() *Config {
 			Events:     nil,
 		},
 		AI: AIConfig{
-			Enabled: false,
-			BaseURL: "https://api.openai.com/v1",
-			APIKey:  "",
-			Model:   "gpt-4o-mini",
-			Timeout: "45s",
+			Enabled:  false,
+			Provider: "openai",
+			BaseURL:  "https://api.openai.com/v1",
+			APIKey:   "",
+			Model:    "gpt-4o-mini",
+			Timeout:  "45s",
 		},
 		App: AppConfig{
 			Name:        "TorpedoDetect",
@@ -576,9 +609,12 @@ func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("APP_FALLBACK_MESSAGE"); v != "" {
 		cfg.Fallback.DefaultMessage = v
 	}
-	// AI (OpenAI-compatible)
+	// AI (openai | anthropic；env 可覆盖 yaml)
 	if v := os.Getenv("APP_AI_ENABLED"); v != "" {
 		cfg.AI.Enabled = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v := os.Getenv("APP_AI_PROVIDER"); v != "" {
+		cfg.AI.Provider = v
 	}
 	if v := os.Getenv("APP_AI_BASE_URL"); v != "" {
 		cfg.AI.BaseURL = v
@@ -625,7 +661,15 @@ func InitDB(cfg DatabaseConfig) (*gorm.DB, error) {
 		return nil, fmt.Errorf("unsupported database driver: %s", cfg.Driver)
 	}
 
-	db, err := gorm.Open(dialector, &gorm.Config{})
+	db, err := gorm.Open(dialector, &gorm.Config{
+		// opportunity_briefs 空表等「没记录」是正常路径，不要刷屏
+		Logger: gormlogger.New(log.New(os.Stdout, "\r\n", log.LstdFlags), gormlogger.Config{
+			SlowThreshold:             200 * time.Millisecond,
+			LogLevel:                  gormlogger.Warn,
+			IgnoreRecordNotFoundError: true,
+			Colorful:                  false,
+		}),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}

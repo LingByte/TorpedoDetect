@@ -75,14 +75,14 @@ i18n:
 # driver: local | kodo | qiniu
 storage:
   driver: kodo             # overridden by STORAGE_KIND=qiniu
-  root: seadrama           # bucket name (QINIU_BUCKET)
+  root: ceprivate          # bucket name (QINIU_BUCKET)
   region: huanan           # QINIU_REGION
   endpoint: ""
-  accessKey: ""            # set via QINIU_ACCESS_KEY / APP_STORAGE_ACCESS_KEY — never commit
-  secretKey: ""            # set via QINIU_SECRET_KEY / APP_STORAGE_SECRET_KEY — never commit
-  publicUrlBase: https://soul.lingecho.com  # QINIU_DOMAIN
-  private: true            # QINIU_PRIVATE
-  mirrorImages: true       # download goofish images → object storage on scan
+  accessKey: ""            # set via QINIU_ACCESS_KEY — never commit
+  secretKey: ""            # set via QINIU_SECRET_KEY — never commit
+  publicUrlBase: https://private.lingecho.com  # QINIU_DOMAIN
+  private: true            # QINIU_PRIVATE → API 返回签名 URL
+  mirrorImages: true       # 采集时把商品图/商家头像转存对象存储
   maxFileSize: 10485760    # 10 MB
 
 # Cache (pkg/cache) — built-in memory; extend via cache.RegisterDriver
@@ -116,11 +116,24 @@ radar:
   headless: true                  # scans run headless; login opens a visible window
   callInterval: 800ms             # min gap between search mtop calls
   detailInterval: 8s              # min gap between detail enrich; too low trips RGV587 / TIMEOUT
-  scanWorkers: 2                  # worker pool size (capped by available sessions)
-  scanQueueSize: 32               # hard queue capacity (reject when full)
-  maxEnrich: 30                   # max listings to detail-enrich per scan
-  debugDetail: true               # enable GET /api/v1/radar/debug/detail
-  delistMisses: 2                 # keyword scans without sighting → delisted event
+  scanWorkers: 2                  # legacy
+  scanQueueSize: 32               # hard queue capacity per pool
+  maxEnrich: 20                   # max listings to detail-enrich per batch
+  debugDetail: true
+  delistMisses: 2
+  # 三池：列表 / 详情 / 商家（默认各 1 worker，防风控）
+  listWorkers: 1
+  detailWorkers: 1
+  merchantWorkers: 1
+  # 冷启动挖到商家后自动订阅阈值
+  autoFollowMinItems: 5
+  autoFollowMinSold: 0
+  # 稳态自动转：到期 Scout 跟商、Watch 盯盘、待详情 enrich
+  schedulerEnabled: true
+  schedulerInterval: 60s
+  schedulerScoutLimit: 3
+  schedulerWatchLimit: 2
+  schedulerEnrichLimit: 10
 
 # Merchant activity push (new_listing / price_drop / delisted)
 # Env: APP_NOTIFY_WEBHOOK_URL / NOTIFY_WEBHOOK_URL enables automatically
@@ -130,14 +143,16 @@ notify:
   timeout: 5s
   events: []                      # empty = all; or [new_listing, price_drop, delisted]
 
-# OpenAI-compatible chat for OpportunityBrief (seller-side)
-# Env overrides: APP_AI_ENABLED / APP_AI_BASE_URL / APP_AI_API_KEY / APP_AI_MODEL
+# Chat for OpportunityBrief + LexiconTerm 抽取
+# provider: openai | anthropic（MiniMax Anthropic 兼容用 anthropic）
+# Env: APP_AI_ENABLED / APP_AI_PROVIDER / APP_AI_BASE_URL / APP_AI_API_KEY / APP_AI_MODEL
 ai:
-  enabled: false
-  baseURL: https://api.openai.com/v1
-  apiKey: ""
-  model: gpt-4o-mini
-  timeout: 45s
+  enabled: true
+  provider: anthropic
+  baseURL: https://api.minimaxi.com/anthropic
+  apiKey: ""                  # set via APP_AI_API_KEY — never commit
+  model: MiniMax-M2.5
+  timeout: 60s
 
 app:
   name: TorpedoDetect

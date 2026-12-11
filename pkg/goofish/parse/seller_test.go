@@ -36,9 +36,13 @@ func TestParseSellerHead(t *testing.T) {
     }
   }
 }`)
-	s, err := ParseSellerHead(raw, "2218307652680")
+	// 加密 clickParam seller_id → 应解析成数字 kcUserId
+	s, err := ParseSellerHead(raw, "XSR6zZ/aEw+xKMJe0d2zVA==")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if s.SellerID != "2218307652680" {
+		t.Fatalf("want numeric kcUserId, got %q", s.SellerID)
 	}
 	if s.Nick != "大狗我叫叫叫" || s.Location != "菏泽" || s.Fans != 12 || s.ItemCount != 8 {
 		t.Fatalf("%+v", s)

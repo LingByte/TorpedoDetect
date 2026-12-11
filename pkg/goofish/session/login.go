@@ -64,6 +64,11 @@ func (q *QRLogin) CleanupPNG() {
 // Wait blocks until the 闲鱼 App confirms the QR (or timeout / expiry).
 // The local QR PNG is deleted when Wait returns (success, expiry, cancel, or error).
 func (q *QRLogin) Wait(ctx context.Context, timeout time.Duration) (goofish.Account, error) {
+	return q.WaitNotify(ctx, timeout, nil)
+}
+
+// WaitNotify is Wait with an optional status callback (passport: NEW/SCANNED/CONFIRMED/EXPIRED…).
+func (q *QRLogin) WaitNotify(ctx context.Context, timeout time.Duration, onStatus func(status string)) (goofish.Account, error) {
 	if q == nil || q.passport == nil || q.session == nil {
 		return goofish.Account{}, fmt.Errorf("二维码登录未初始化")
 	}
@@ -79,6 +84,17 @@ func (q *QRLogin) Wait(ctx context.Context, timeout time.Duration) (goofish.Acco
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
 	lastStatus := ""
+	notify := func(status string) {
+		if status == "" || status == lastStatus {
+			return
+		}
+		lastStatus = status
+		fmt.Fprintf(os.Stderr, "二维码状态: %s\n", status)
+		if onStatus != nil {
+			onStatus(status)
+		}
+	}
+	notify("NEW")
 
 	for {
 		select {
@@ -94,9 +110,8 @@ func (q *QRLogin) Wait(ctx context.Context, timeout time.Duration) (goofish.Acco
 		if err != nil {
 			continue
 		}
-		if res.Status != lastStatus && res.Status != "" {
-			fmt.Fprintf(os.Stderr, "二维码状态: %s\n", res.Status)
-			lastStatus = res.Status
+		if res.Status != "" {
+			notify(res.Status)
 		}
 		switch res.Status {
 		case "NEW", "SCANED", "SCANNED", "":
@@ -104,6 +119,7 @@ func (q *QRLogin) Wait(ctx context.Context, timeout time.Duration) (goofish.Acco
 		case "EXPIRED":
 			return goofish.Account{}, fmt.Errorf("二维码已过期，请重新扫码")
 		case "CONFIRMED":
+			notify("CONFIRMED")
 			if res.Token != "" {
 				_ = q.passport.completeLogin(waitCtx, res.Token)
 			}
@@ -124,6 +140,7 @@ func (q *QRLogin) Wait(ctx context.Context, timeout time.Duration) (goofish.Acco
 			if !hasUnb && res.IframeRedirect {
 				return goofish.Account{}, fmt.Errorf("账号需要手机验证，请用网页完成验证后再试")
 			}
+			notify("APPLYING")
 			acc, err := q.session.applyHTTPCookies(cookies)
 			if err != nil {
 				return goofish.Account{}, err

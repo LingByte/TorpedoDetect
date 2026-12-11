@@ -47,16 +47,20 @@ type loginQRReq struct {
 
 type loginQRResp struct {
 	SessionID   string `json:"sessionId"`
-	Status      string `json:"status"`
+	Status      string `json:"status"` // waiting_scan|scanned|confirming|confirmed|expired|failed|cancelled|idle
+	Phase       string `json:"phase,omitempty"`
 	QRPngBase64 string `json:"qrPngBase64,omitempty"`
 	QRPath      string `json:"qrPath,omitempty"`
 	TimeoutSec  int    `json:"timeoutSec"`
+	ElapsedSec  int    `json:"elapsedSec,omitempty"`
+	RemainSec   int    `json:"remainSec,omitempty"`
 	Message     string `json:"message,omitempty"`
 }
 
 type sessionLoginJob struct {
 	cancel       context.CancelFunc
-	status       string // waiting_scan | confirmed | failed | expired | cancelled
+	status       string // waiting_scan|scanned|confirming|confirmed|expired|failed|cancelled
+	phase        string // passport raw: NEW|SCANNED|CONFIRMED|APPLYING|…
 	errMsg       string
 	qrPath       string
 	qrPngBase64  string
@@ -64,6 +68,76 @@ type sessionLoginJob struct {
 	timeoutSec   int
 	prevStatus   models.SessionStatus
 	prevLoggedIn bool
+}
+
+func qrPhaseToJob(phase string) (status, message string) {
+	switch strings.ToUpper(strings.TrimSpace(phase)) {
+	case "NEW", "":
+		return "waiting_scan", "请用闲鱼 App 扫码"
+	case "SCANED", "SCANNED":
+		return "scanned", "已扫码，请在手机上确认登录"
+	case "CONFIRMED":
+		return "confirming", "手机已确认，正在完成登录…"
+	case "APPLYING":
+		return "confirming", "正在写入登录态…"
+	case "EXPIRED":
+		return "expired", "二维码已过期，请重新生成"
+	default:
+		return "waiting_scan", "扫码状态：" + phase
+	}
+}
+
+func (h *Handlers) setLoginPhase(sessionID uint, phase string) {
+	status, msg := qrPhaseToJob(phase)
+	h.loginMu.Lock()
+	defer h.loginMu.Unlock()
+	job := h.logins[sessionID]
+	if job == nil {
+		return
+	}
+	// 终态不被中间态覆盖
+	switch job.status {
+	case "confirmed", "cancelled", "failed", "expired":
+		return
+	}
+	job.phase = phase
+	job.status = status
+	job.errMsg = msg
+}
+
+func (job *sessionLoginJob) toResp(sessionID uint) loginQRResp {
+	if job == nil {
+		return loginQRResp{
+			SessionID: strconv.FormatUint(uint64(sessionID), 10),
+			Status:    "idle",
+			Message:   "当前无进行中的扫码登录",
+		}
+	}
+	elapsed := int(time.Since(job.startedAt).Seconds())
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	remain := job.timeoutSec - elapsed
+	if remain < 0 {
+		remain = 0
+	}
+	resp := loginQRResp{
+		SessionID:  strconv.FormatUint(uint64(sessionID), 10),
+		Status:     job.status,
+		Phase:      job.phase,
+		QRPath:     job.qrPath,
+		TimeoutSec: job.timeoutSec,
+		ElapsedSec: elapsed,
+		RemainSec:  remain,
+		Message:    job.errMsg,
+	}
+	if job.status == "waiting_scan" || job.status == "scanned" || job.status == "confirming" {
+		resp.QRPngBase64 = job.qrPngBase64
+		if resp.Message == "" {
+			resp.Message = "请用闲鱼 App 扫码确认登录"
+		}
+	}
+	return resp
 }
 
 // ── CRUD ─────────────────────────────────────────────────────────────
@@ -74,19 +148,32 @@ func (h *Handlers) ListSessions(c *gin.Context) {
 		ginresp.WriteError(c, response.New(response.CodeServiceUnavail, "database not configured"))
 		return
 	}
-	var rows []models.Session
-	q := h.db.Model(&models.Session{}).Order("updated_at DESC, id DESC")
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
+	if page < 1 {
+		page = 1
+	}
+	if size < 1 || size > 100 {
+		size = 20
+	}
+	q := h.db.Model(&models.Session{})
 	if v := c.Query("status"); v != "" {
 		q = q.Where("status = ?", v)
 	}
 	if v := c.Query("enabled"); v != "" {
 		q = q.Where("enabled = ?", v == "1" || strings.EqualFold(v, "true"))
 	}
-	if err := q.Find(&rows).Error; err != nil {
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
 		ginresp.WriteError(c, err)
 		return
 	}
-	ginresp.Success(c, rows)
+	var rows []models.Session
+	if err := q.Order("updated_at DESC, id DESC").Offset((page - 1) * size).Limit(size).Find(&rows).Error; err != nil {
+		ginresp.WriteError(c, err)
+		return
+	}
+	ginresp.Success(c, gin.H{"list": rows, "total": total, "page": page, "size": size})
 }
 
 // CreateSession POST /api/v1/sessions
@@ -277,6 +364,8 @@ func (h *Handlers) StartSessionQRLogin(c *gin.Context) {
 	job := &sessionLoginJob{
 		cancel:       cancel,
 		status:       "waiting_scan",
+		phase:        "NEW",
+		errMsg:       "请用闲鱼 App 扫码",
 		qrPath:       qr.Path,
 		qrPngBase64:  qrB64,
 		startedAt:    time.Now(),
@@ -294,14 +383,7 @@ func (h *Handlers) StartSessionQRLogin(c *gin.Context) {
 	sessionID := row.ID
 	go h.runQRWait(ctx, sessionID, gs, qr, time.Duration(timeoutSec)*time.Second)
 
-	ginresp.Success(c, loginQRResp{
-		SessionID:   strconv.FormatUint(uint64(sessionID), 10),
-		Status:      "waiting_scan",
-		QRPngBase64: qrB64,
-		QRPath:      qr.Path,
-		TimeoutSec:  timeoutSec,
-		Message:     "请用闲鱼 App 扫码确认登录",
-	})
+	ginresp.Success(c, job.toResp(sessionID))
 }
 
 // GetSessionQRLogin GET /api/v1/sessions/:id/login/qr
@@ -313,28 +395,8 @@ func (h *Handlers) GetSessionQRLogin(c *gin.Context) {
 	}
 	h.loginMu.Lock()
 	job := h.logins[row.ID]
+	resp := job.toResp(row.ID)
 	h.loginMu.Unlock()
-	if job == nil {
-		ginresp.Success(c, loginQRResp{
-			SessionID: strconv.FormatUint(uint64(row.ID), 10),
-			Status:    "idle",
-			Message:   "当前无进行中的扫码登录",
-		})
-		return
-	}
-	resp := loginQRResp{
-		SessionID:  strconv.FormatUint(uint64(row.ID), 10),
-		Status:     job.status,
-		QRPath:     job.qrPath,
-		TimeoutSec: job.timeoutSec,
-		Message:    job.errMsg,
-	}
-	if job.status == "waiting_scan" {
-		resp.QRPngBase64 = job.qrPngBase64
-		if resp.Message == "" {
-			resp.Message = "请用闲鱼 App 扫码确认登录"
-		}
-	}
 	ginresp.Success(c, resp)
 }
 
@@ -513,7 +575,9 @@ func (h *Handlers) runQRWait(ctx context.Context, sessionID uint, gs *gfsession.
 	defer gs.Close()
 	defer qr.CleanupPNG()
 
-	acc, err := qr.Wait(ctx, timeout)
+	acc, err := qr.WaitNotify(ctx, timeout, func(phase string) {
+		h.setLoginPhase(sessionID, phase)
+	})
 
 	h.loginMu.Lock()
 	job := h.logins[sessionID]
@@ -526,12 +590,14 @@ func (h *Handlers) runQRWait(ctx context.Context, sessionID uint, gs *gfsession.
 		switch {
 		case err == nil:
 			job.status = "confirmed"
-			job.errMsg = ""
+			job.phase = "CONFIRMED"
+			job.errMsg = "登录成功"
 		case errors.Is(err, context.Canceled):
 			job.status = "cancelled"
 			job.errMsg = "已取消"
 		case strings.Contains(err.Error(), "过期"):
 			job.status = "expired"
+			job.phase = "EXPIRED"
 			job.errMsg = err.Error()
 		case strings.Contains(err.Error(), "超时"):
 			job.status = "expired"

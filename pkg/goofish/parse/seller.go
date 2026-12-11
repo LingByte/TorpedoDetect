@@ -51,9 +51,10 @@ func ParseSellerHead(raw []byte, sellerID string) (goofish.Seller, error) {
 		SellerID:   strings.TrimSpace(sellerID),
 		ProfileURL: "https://www.goofish.com/personal?userId=" + strings.TrimSpace(sellerID),
 	}
+	// 搜索 clickParam 里常是加密 seller_id；item.list 要数字 kcUserId，优先用头像接口返回的数字 ID。
 	if bi, ok := root["baseInfo"].(map[string]any); ok {
-		if out.SellerID == "" {
-			out.SellerID = firstString(bi["kcUserId"], bi["userId"])
+		if kid := firstString(bi["kcUserId"], bi["userId"]); kid != "" {
+			out.SellerID = kid
 		}
 	}
 	module, _ := root["module"].(map[string]any)

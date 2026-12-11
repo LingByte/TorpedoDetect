@@ -34,6 +34,9 @@ func setupJobTest(t *testing.T) (*Handlers, *gin.Engine) {
 	if h.jobs == nil {
 		t.Fatal("expected job store")
 	}
+	t.Cleanup(func() {
+		_ = h.StopPools(t.Context())
+	})
 	r := gin.New()
 	api := apidocs.Mount(r, apidocs.Options{
 		Title: "t", Version: "0", EnabledFunc: func() bool { return false },

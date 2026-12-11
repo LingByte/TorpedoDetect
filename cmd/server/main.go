@@ -139,6 +139,7 @@ type httpServerComponent struct {
 	db          *gorm.DB
 	server      *http.Server
 	i18nManager *i18n.Manager
+	handlers    *handlers.Handlers
 }
 
 type cacheComponent struct{}
@@ -172,6 +173,7 @@ func (c *httpServerComponent) Start(ctx context.Context) error {
 	})
 
 	h := handlers.New(c.cfg, *c.info, c.db)
+	c.handlers = h
 	h.Register(r, api)
 
 	c.server = &http.Server{
@@ -195,6 +197,9 @@ func (c *httpServerComponent) Start(ctx context.Context) error {
 
 func (c *httpServerComponent) Stop(ctx context.Context) error {
 	logger.Lg.Info("shutting down HTTP server...")
+	if c.handlers != nil {
+		_ = c.handlers.StopPools(ctx)
+	}
 	return c.server.Shutdown(ctx)
 }
 

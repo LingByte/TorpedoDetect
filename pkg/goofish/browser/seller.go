@@ -92,6 +92,10 @@ func (c *Collector) ListSellerItems(ctx context.Context, q goofish.SellerItemsQu
 		if err := c.ensurePersonalPage(sellerID); err != nil {
 			return err
 		}
+		// 加密 seller_id（含 /+=）对 item.list 会 FAIL_BIZ_BAD_REQUEST；先走 head 解析成数字 userId。
+		if resolved, err := c.resolveSellerUserID(sellerID); err == nil && resolved != "" {
+			sellerID = resolved
+		}
 
 		var (
 			groupID       int64
@@ -157,6 +161,43 @@ func (c *Collector) ensurePersonalPage(sellerID string) error {
 	u := "https://www.goofish.com/personal?userId=" + url.QueryEscape(sellerID)
 	c.session.Throttle()
 	return c.session.Navigate(u, 45*time.Second)
+}
+
+// resolveSellerUserID maps encrypted search seller_id → numeric kcUserId via page.head.
+func (c *Collector) resolveSellerUserID(sellerID string) (string, error) {
+	sellerID = strings.TrimSpace(sellerID)
+	if sellerID == "" {
+		return "", fmt.Errorf("empty seller id")
+	}
+	if isNumericUserID(sellerID) {
+		return sellerID, nil
+	}
+	c.session.Throttle()
+	raw, err := c.requestSellerHead(sellerID)
+	if err != nil {
+		return "", err
+	}
+	s, err := parse.ParseSellerHead(raw, sellerID)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(s.SellerID)
+	if id == "" {
+		return "", fmt.Errorf("resolved seller id empty")
+	}
+	return id, nil
+}
+
+func isNumericUserID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Collector) requestSellerHead(sellerID string) ([]byte, error) {

@@ -59,17 +59,32 @@ func (h *Handlers) ListJobs(c *gin.Context) {
 		ginresp.WriteError(c, err)
 		return
 	}
+	page := queryInt(c, "page", 0)
+	size := queryInt(c, "size", 0)
+	limit := queryInt(c, "limit", 0)
+	offset := queryInt(c, "offset", 0)
+	if page > 0 {
+		if size <= 0 {
+			size = 20
+		}
+		if size > 200 {
+			size = 200
+		}
+		limit = size
+		offset = (page - 1) * size
+	} else {
+		if limit <= 0 {
+			limit = 20
+		}
+		if limit > 200 {
+			limit = 200
+		}
+	}
 	q := workpool.ListQuery{
 		Pool:   strings.TrimSpace(c.Query("pool")),
 		Kind:   strings.TrimSpace(c.Query("kind")),
-		Limit:  queryInt(c, "limit", 50),
-		Offset: queryInt(c, "offset", 0),
-	}
-	if q.Limit <= 0 {
-		q.Limit = 50
-	}
-	if q.Limit > 200 {
-		q.Limit = 200
+		Limit:  limit,
+		Offset: offset,
 	}
 	if raw := strings.TrimSpace(c.Query("status")); raw != "" {
 		for _, p := range strings.Split(raw, ",") {
