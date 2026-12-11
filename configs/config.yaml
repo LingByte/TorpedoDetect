@@ -85,9 +85,7 @@ storage:
   mirrorImages: true       # download goofish images → object storage on scan
   maxFileSize: 10485760    # 10 MB
 
-# Cache (ling-base/common/cache) — built-in module
-# Default: memory backend (in-process, zero external dependencies).
-# To switch to Redis: go get github.com/LingByte/ling-base/common/cache/redis
+# Cache (pkg/cache) — built-in memory; extend via cache.RegisterDriver
 cache:
   driver: memory           # memory | redis | bigcache | freecache | ristretto
   defaultTTL: 10m          # default TTL

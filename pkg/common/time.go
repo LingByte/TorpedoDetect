@@ -40,7 +40,11 @@ var (
 	EveningHour   = 18
 )
 
-// TimeRange is defined in time_helpers.go (inclusive-start / exclusive-end window).
+// TimeRange is an inclusive-start / exclusive-end window.
+type TimeRange struct {
+	Start time.Time
+	End   time.Time
+}
 
 // ParseNaturalTime parses a natural-language time expression relative to now.
 //

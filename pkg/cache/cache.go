@@ -1,106 +1,123 @@
-// Copyright (c) 2026 lingbyte. All rights reserved.
+// Copyright (c) 2026 LingByte. All rights reserved.
+// SPDX-License-Identifier: MIT
 
-// Package cache wraps ling-base/common/cache as a package-level singleton.
-//
-// Usage:
-//
-//	// Initialize at startup in main.go
-//	pkgcache.Init(cfg.Cache)
-//
-//	// Call directly from handler / service
-//	pkgcache.Set(ctx, "user:123", data, 10*time.Minute)
-//	val, err := pkgcache.Get(ctx, "user:123")
-//
-// To switch to Redis backend:
-//  1. go get github.com/LingByte/TorpedoDetect/pkg/common/cache/redis
-//  2. Add a case "redis" in Init()
-//  3. Set cache.driver in configs/config.yaml
 package cache
 
 import (
-	"context"
 	"fmt"
+	"sync"
 	"time"
-
-	"github.com/LingByte/TorpedoDetect/pkg/common/cache"
-	cachememory "github.com/LingByte/TorpedoDetect/pkg/common/cache/memory"
 )
 
-// Package-level singleton.
+// 进程级单例：Init 选后端，业务只认 Get/Set/Close。
+//
+// 内置 memory；扩展 Redis 等时在 switch 加 case，或 RegisterDriver。
+
 var (
-	// C is the active cache instance. nil until Init() is called.
-	C cache.ByteCache
+	globalCache ByteCache
+	once        sync.Once
+	initErr     error
 
-	// DefaultTTL is the default time-to-live for cache entries.
-	DefaultTTL time.Duration
+	driversMu sync.RWMutex
+	drivers   = map[string]DriverFactory{}
 )
 
-// Init initializes the cache singleton from configuration.
-// Default backend is memory (in-process, zero external dependencies).
+// DriverFactory 构造 ByteCache；ttl/cleanup 已解析（可能为 0）。
+type DriverFactory func(defaultTTL, cleanupInterval time.Duration) (ByteCache, error)
+
+// RegisterDriver 注册可插拔后端（如 redis）。memory 已内置。
+func RegisterDriver(name string, fn DriverFactory) {
+	driversMu.Lock()
+	defer driversMu.Unlock()
+	drivers[name] = fn
+}
+
+// Init 按 driver 初始化全局缓存（幂等）。
+// defaultTTL / cleanupInterval 为 duration 字符串（如 "10m"）；空则用后端默认。
 func Init(driver, defaultTTL, cleanupInterval string) error {
-	ttl, err := time.ParseDuration(defaultTTL)
-	if err != nil || ttl <= 0 {
-		ttl = 10 * time.Minute
-	}
-	DefaultTTL = ttl
-
-	switch driver {
-	case "memory", "":
-		cleanup, _ := time.ParseDuration(cleanupInterval)
-		if cleanup <= 0 {
-			cleanup = time.Minute
+	once.Do(func() {
+		if driver == "" {
+			driver = "memory"
 		}
-		C = cachememory.New[string, []byte](cachememory.WithCleanupInterval(cleanup))
-	// ── Additional backends require go get of the corresponding module ──
-	// case "redis":
-	//     C = redis.New(redis.Config{Addr: addr, Password: password, DB: db})
-	default:
-		return fmt.Errorf("unsupported cache driver: %s (go get the corresponding module first)", driver)
-	}
-	return nil
+
+		var ttl, cleanup time.Duration
+		if defaultTTL != "" {
+			d, err := time.ParseDuration(defaultTTL)
+			if err != nil {
+				initErr = fmt.Errorf("cache: invalid defaultTTL %q: %w", defaultTTL, err)
+				return
+			}
+			ttl = d
+		}
+		if cleanupInterval != "" {
+			d, err := time.ParseDuration(cleanupInterval)
+			if err != nil {
+				initErr = fmt.Errorf("cache: invalid cleanupInterval %q: %w", cleanupInterval, err)
+				return
+			}
+			cleanup = d
+		}
+
+		switch driver {
+		case "memory", "local":
+			var opts []MemoryOption
+			if ttl > 0 {
+				opts = append(opts, WithMemoryDefaultTTL(ttl))
+			}
+			if cleanup > 0 {
+				opts = append(opts, WithMemoryCleanupInterval(cleanup))
+			} else if cleanupInterval == "0" {
+				opts = append(opts, WithMemoryCleanupInterval(0))
+			}
+			globalCache = NewMemory[string, []byte](opts...)
+		default:
+			driversMu.RLock()
+			fn := drivers[driver]
+			driversMu.RUnlock()
+			if fn == nil {
+				initErr = fmt.Errorf("unsupported cache driver %q (built-in: memory)", driver)
+				return
+			}
+			c, err := fn(ttl, cleanup)
+			if err != nil {
+				initErr = err
+				return
+			}
+			globalCache = c
+		}
+	})
+	return initErr
 }
 
-// Convenience methods — operate on the global C
-
-// Get retrieves a value from the cache. Returns cache.ErrNotFound if the key does not exist.
-func Get(ctx context.Context, key string) ([]byte, error) {
-	if C == nil {
-		return nil, fmt.Errorf("cache not initialized, call Init() first")
+// Get 返回全局 ByteCache；未 Init 时 panic。
+func Get() ByteCache {
+	if globalCache == nil {
+		panic("cache: not initialized, call cache.Init() first")
 	}
-	return C.Get(ctx, key)
+	return globalCache
 }
 
-// Set stores a value in the cache. If ttl is 0, DefaultTTL is used.
-func Set(ctx context.Context, key string, value []byte, ttl time.Duration) error {
-	if C == nil {
-		return fmt.Errorf("cache not initialized, call Init() first")
-	}
-	if ttl <= 0 {
-		ttl = DefaultTTL
-	}
-	return C.Set(ctx, key, value, ttl)
-}
-
-// Delete removes a key from the cache.
-func Delete(ctx context.Context, key string) error {
-	if C == nil {
-		return fmt.Errorf("cache not initialized, call Init() first")
-	}
-	return C.Delete(ctx, key)
-}
-
-// Exists checks whether a key exists in the cache.
-func Exists(ctx context.Context, key string) (bool, error) {
-	if C == nil {
-		return false, fmt.Errorf("cache not initialized, call Init() first")
-	}
-	return C.Exists(ctx, key)
-}
-
-// Close releases cache resources.
+// Close 关闭全局缓存。
 func Close() error {
-	if C != nil {
-		return C.Close()
+	if globalCache == nil {
+		return nil
 	}
-	return nil
+	err := globalCache.Close()
+	globalCache = nil
+	once = sync.Once{}
+	initErr = nil
+	return err
+}
+
+// Set 注入自定义实现（测试用）；绕过 once。
+func Set(c ByteCache) {
+	globalCache = c
+	initErr = nil
+}
+
+// ResetForTest 清空单例，仅测试使用。
+func ResetForTest() {
+	globalCache = nil
+	once = sync.Once{}
+	initErr = nil
 }
