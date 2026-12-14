@@ -29,7 +29,7 @@ require (
 	github.com/gorilla/websocket v1.5.3
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/huaweicloud/huaweicloud-sdk-go-v3 v0.1.211
-	github.com/ks3sdklib/aws-sdk-go v1.12.0
+	github.com/ks3sdklib/aws-sdk-go v1.13.0
 	github.com/miekg/dns v1.1.72
 	github.com/minio/minio-go/v7 v7.0.92
 	github.com/natefinch/lumberjack v2.0.0+incompatible
